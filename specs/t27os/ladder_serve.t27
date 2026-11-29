@@ -441,11 +441,11 @@ pub fn ls_provider(r: usize) -> u32 {
     return 99;
 }
 
-pub fn ls_popcount(m: u32) -> u32 {
+pub fn ls_popcount(m: u64) -> u32 {
     var c : u32 = 0;
     var k : u32 = 0;
     while (k < MAX_KEYS) {
-        if ((m >> k) % 2 == 1) { c = c + 1; }
+        if (((m >> k) & 1) == 1) { c = c + 1; }
         k = k + 1;
     }
     return c;
@@ -453,12 +453,12 @@ pub fn ls_popcount(m: u32) -> u32 {
 
 /// The nth (0-based) key slot held in `mask`, counting cyclically from slot `from`; MAX_KEYS when the mask
 /// holds fewer than n + 1 keys.
-pub fn ls_key_slot(mask: u32, from: u32, nth: u32) -> u32 {
+pub fn ls_key_slot(mask: u64, from: u32, nth: u32) -> u32 {
     var seen : u32 = 0;
     var j : u32 = 0;
     while (j < MAX_KEYS) {
         const k : u32 = (from + j) % MAX_KEYS;
-        if ((mask >> k) % 2 == 1) {
+        if (((mask >> k) & 1) == 1) {
             if (seen == nth) { return k; }
             seen = seen + 1;
         }
@@ -626,7 +626,6 @@ pub const LS_LISTEN : usize = 0;
 pub const LS_LAST : usize = 1;
 pub const LS_STM : usize = 2;
 pub const LS_STK : usize = 3;
-pub const LS_KM : usize = 4;
 pub const LS_PR : usize = 8;
 pub const LS_PORT : usize = 12;
 pub const LS_VIS : usize = 13;
@@ -657,7 +656,8 @@ pub const LT_DL : usize = 5;
 pub const LT_SP : usize = 8;
 pub const LT_PSP : usize = 16;
 pub const LT_ST : usize = 22;
-pub const LT_SIZE : usize = 24;
+pub const LT_KM : usize = 24;
+pub const LT_SIZE : usize = 28;
 pub const LANES : usize = 2;
 pub const LANE_IDLE : u32 = 0;
 pub const LANE_RUNNING : u32 = 1;
@@ -700,7 +700,7 @@ pub fn ls_retry(status: u32, att: u32, nm: usize, nk: u32) -> bool {
 
 /// Is a rung due for a probe? It can be called (keyless or holding a key), is not proven yet, and its
 /// reprobe time has come.
-pub fn ls_probe_due(keyless: bool, keymask: u32, probe: u32, now: u64, probe_at: u64) -> bool {
+pub fn ls_probe_due(keyless: bool, keymask: u64, probe: u32, now: u64, probe_at: u64) -> bool {
     if (keyless == false and keymask == 0) { return false; }
     if (probe == PROBE_OK) { return false; }
     return now >= probe_at;
@@ -838,10 +838,10 @@ fn ld_write_all(fd: u32, data: []const u8, chunk: usize) -> bool {
 
 /// Read the Keychain by account name: per rung the mask of key slots that hold a key (the keyless rung always
 /// holds slot 0). The key buffer is wiped after every read; no value is kept, logged or compared here.
-fn ld_scan_keys(b: []u8, s: []u32) -> void {
+fn ld_scan_keys(b: []u8, t: []u64) -> void {
     var r : usize = 0;
     while (r < RUNG_COUNT) {
-        var mask : u32 = 0;
+        var mask : u64 = 0;
         if (rung_keyless(r)) {
             mask = 1;
         } else {
@@ -852,7 +852,7 @@ fn ld_scan_keys(b: []u8, s: []u32) -> void {
                 const n : usize = kc_get_n(p, k, b[LD_KEY .. LD_KEY + LD_KEY_CAP]);
                 kd_view_clear(b[LD_KEY .. LD_KEY + LD_KEY_CAP]);
                 if (n > 0) {
-                    mask = mask + (1 << k);
+                    mask = mask | (@as(u64, 1) << k);
                     misses = 0;
                 } else {
                     misses = misses + 1;
@@ -860,7 +860,7 @@ fn ld_scan_keys(b: []u8, s: []u32) -> void {
                 k = k + 1;
             }
         }
-        s[LS_KM + r] = mask;
+        t[LT_KM + r] = mask;
         r = r + 1;
     }
 }
@@ -883,7 +883,7 @@ fn ld_start(b: []u8, s: []u32, t: []u64, lane: usize, rung: usize, att: u32, src
     s[la + LF_GOT] = 0;
     s[la + LF_STATUS] = 0;
     s[la + LF_CUT] = 0;
-    const km : u32 = s[LS_KM + rung];
+    const km : u64 = t[LT_KM + rung];
     const nk : u32 = ls_popcount(km);
     const nm : usize = rung_model_count(rung);
     s[la + LF_NK] = nk;
@@ -1163,8 +1163,8 @@ pub fn ls_find_win(s: []const u32) -> usize {
 }
 
 /// Law 8 on the state: the rung holds a key (or needs none) AND its probe proved it.
-pub fn ls_wired(s: []const u32, r: usize) -> bool {
-    return rung_wired(rung_keyless(r) or s[LS_KM + r] > 0, s[LS_PR + r]);
+pub fn ls_wired(s: []const u32, t: []const u64, r: usize) -> bool {
+    return rung_wired(rung_keyless(r) or t[LT_KM + r] > 0, s[LS_PR + r]);
 }
 
 // ---- the walk: probe, hedge, sticky start, honest status ---------------------------------------------------------
@@ -1223,7 +1223,7 @@ fn ld_probe_due(b: []u8, s: []u32, t: []u64, limit: u32) -> void {
     var done : u32 = 0;
     var now : u64 = ld_now(b);
     while (r < RUNG_COUNT and done < limit) {
-        if (ls_probe_due(rung_keyless(r), s[LS_KM + r], s[LS_PR + r], now, t[LT_PA + r])) {
+        if (ls_probe_due(rung_keyless(r), t[LT_KM + r], s[LS_PR + r], now, t[LT_PA + r])) {
             ld_probe(b, s, t, r);
             done = done + 1;
             now = ld_now(b);
@@ -1246,7 +1246,7 @@ fn ld_launch(b: []u8, s: []u32, t: []u64, lane: usize, src: usize, src_len: usiz
         const ru : usize = @as(usize, r);
         if (ru >= RUNG_COUNT) {
             go = false;
-        } else if (ls_wired(s, ru) and ld_start(b, s, t, lane, ru, 0, src, src_len, sp_at)) {
+        } else if (ls_wired(s, t, ru) and ld_start(b, s, t, lane, ru, 0, src, src_len, sp_at)) {
             started = true;
             go = false;
         } else {
@@ -1429,7 +1429,7 @@ fn ld_serve(b: []u8, s: []u32, t: []u64, cfd: u32) -> void {
         var kc : [4]u32 = undefined;
         var r : usize = 0;
         while (r < RUNG_COUNT) {
-            kc[r] = ls_popcount(s[LS_KM + r]);
+            kc[r] = ls_popcount(t[LT_KM + r]);
             r = r + 1;
         }
         const n : usize = ls_health(kc[0..4], s[LS_PR .. LS_PR + RUNG_COUNT], s[LS_LAST], b[LD_OUT + 512 .. LD_OUT + LD_OUT_CAP]);
@@ -1447,7 +1447,7 @@ fn ld_serve(b: []u8, s: []u32, t: []u64, cfd: u32) -> void {
 fn ld_idle(b: []u8, s: []u32, t: []u64) -> void {
     const now : u64 = ld_now(b);
     if (now >= t[LT_SCAN]) {
-        ld_scan_keys(b, s);
+        ld_scan_keys(b, t);
         t[LT_SCAN] = now + KEY_RESCAN_MS;
     }
     ld_probe_due(b, s, t, 1);
@@ -1520,7 +1520,7 @@ pub fn main() -> void {
         return;
     }
     s[LS_LISTEN] = @as(u32, @intCast(lfd));
-    ld_scan_keys(buf[0 .. LD_BUF], s[0 .. LS_SIZE]);
+    ld_scan_keys(buf[0 .. LD_BUF], t[0 .. LT_SIZE]);
     t[LT_SCAN] = ld_now(buf[0 .. LD_BUF]) + KEY_RESCAN_MS;
     var ln : usize = put_bytes(buf[LD_LOG .. LD_LOG + LD_LOG_CAP], 0, "[ladder] listening on 127.0.0.1:");
     ln = put_dec(buf[LD_LOG .. LD_LOG + LD_LOG_CAP], ln, @as(u64, port));
@@ -1715,6 +1715,18 @@ test "key_slots_rotate_over_the_mask_from_the_sticky_slot" {
     assert ls_key_slot(5, 3, 0) == 0;
     assert ls_key_slot(5, 3, 1) == 2;
     assert ls_key_slot(0, 0, 0) == MAX_KEYS;
+    const hi : u64 = (@as(u64, 1) << 0) | (@as(u64, 1) << 33) | (@as(u64, 1) << 63);
+    assert ls_popcount(hi) == 3;
+    assert ls_popcount(0xFFFFFFFFFFFFFFFF) == 64;
+    assert ls_key_slot(hi, 0, 0) == 0;
+    assert ls_key_slot(hi, 0, 1) == 33;
+    assert ls_key_slot(hi, 0, 2) == 63;
+    assert ls_key_slot(hi, 0, 3) == MAX_KEYS;
+    assert ls_key_slot(hi, 34, 0) == 63;
+    assert ls_key_slot(hi, 34, 1) == 0;
+    assert ls_key_slot(hi, 34, 2) == 33;
+    assert ls_key_slot(hi, 63, 0) == 63;
+    assert ls_key_slot(hi, 63, 1) == 0;
 }
 
 test "the_attempt_plan_walks_keys_first_then_models_and_stops_at_the_cap" {
@@ -1850,7 +1862,7 @@ test "the_arena_regions_do_not_overlap" {
 }
 
 test "the_state_indices_fit_and_do_not_overlap" {
-    assert LS_KM + 4 <= LS_PR;
+    assert LS_STK < LS_PR;
     assert LS_PR + 4 <= LS_PORT;
     assert LS_RS + 4 <= LS_HEAD;
     assert LS_WIN < LS_L0;
@@ -1863,7 +1875,9 @@ test "the_state_indices_fit_and_do_not_overlap" {
     assert LT_DL + LANES <= LT_SP;
     assert LT_SP + 6 <= LT_PSP;
     assert LT_PSP + 6 <= LT_ST;
-    assert LT_ST + LANES <= LT_SIZE;
+    assert LT_ST + LANES <= LT_KM;
+    assert LT_KM + 4 <= LT_SIZE;
+    assert LT_SIZE == 28;
     assert ls_lane_at(0, LF_ACT) == 24;
     assert ls_lane_at(1, LF_CUT) == 24 + 12 + 10;
     assert ls_reply_at(0) == LD_REP0 and ls_reply_at(1) == LD_REP1;
@@ -1921,6 +1935,8 @@ test "a_probe_is_due_for_a_callable_unproven_rung_after_its_time" {
     assert ls_probe_due(true, 1, PROBE_NONE, 10, 0);
     assert ls_probe_due(false, 0, PROBE_NONE, 10, 0) == false;
     assert ls_probe_due(false, 1, PROBE_NONE, 10, 0);
+    assert ls_probe_due(false, @as(u64, 1) << 33, PROBE_NONE, 10, 0);
+    assert ls_probe_due(false, @as(u64, 1) << 63, PROBE_NONE, 10, 0);
     assert ls_probe_due(false, 4, PROBE_REFUSED, 10, 0);
     assert ls_probe_due(false, 4, PROBE_REFUSED, 10, 11) == false;
     assert ls_probe_due(false, 4, PROBE_REFUSED, 11, 11);
@@ -2016,28 +2032,40 @@ test "a_200_from_either_hedged_lane_wins_even_when_the_other_failed_first" {
 }
 
 test "a_rung_is_wired_only_with_a_key_and_a_proven_probe" {
-    var s : [64]u32 = undefined;
+    var s : [LS_SIZE]u32 = undefined;
+    var t : [LT_SIZE]u64 = undefined;
     var z : usize = 0;
-    while (z < 64) {
+    while (z < LS_SIZE) {
         s[z] = 0;
         z = z + 1;
     }
+    z = 0;
+    while (z < LT_SIZE) {
+        t[z] = 0;
+        z = z + 1;
+    }
     // a keyed rung: no key, key unproven, key proven, key refused
-    assert ls_wired(s[0..64], RUNG_NVIDIA) == false;
-    s[LS_KM + RUNG_NVIDIA] = 1;
-    assert ls_wired(s[0..64], RUNG_NVIDIA) == false;
+    assert ls_wired(s[0..LS_SIZE], t[0..LT_SIZE], RUNG_NVIDIA) == false;
+    t[LT_KM + RUNG_NVIDIA] = 1;
+    assert ls_wired(s[0..LS_SIZE], t[0..LT_SIZE], RUNG_NVIDIA) == false;
     s[LS_PR + RUNG_NVIDIA] = PROBE_OK;
-    assert ls_wired(s[0..64], RUNG_NVIDIA);
+    assert ls_wired(s[0..LS_SIZE], t[0..LT_SIZE], RUNG_NVIDIA);
     s[LS_PR + RUNG_NVIDIA] = PROBE_REFUSED;
-    assert ls_wired(s[0..64], RUNG_NVIDIA) == false;
+    assert ls_wired(s[0..LS_SIZE], t[0..LT_SIZE], RUNG_NVIDIA) == false;
+    // high slots (k = 33, k = 63) in u64 mask wire a keyed rung when probed
+    t[LT_KM + RUNG_OPENROUTER] = @as(u64, 1) << 33;
+    s[LS_PR + RUNG_OPENROUTER] = PROBE_OK;
+    assert ls_wired(s[0..LS_SIZE], t[0..LT_SIZE], RUNG_OPENROUTER);
+    t[LT_KM + RUNG_OPENROUTER] = @as(u64, 1) << 63;
+    assert ls_wired(s[0..LS_SIZE], t[0..LT_SIZE], RUNG_OPENROUTER);
     // a proven probe without a key proves nothing for a keyed rung
-    s[LS_KM + RUNG_ZAI] = 0;
+    t[LT_KM + RUNG_ZAI] = 0;
     s[LS_PR + RUNG_ZAI] = PROBE_OK;
-    assert ls_wired(s[0..64], RUNG_ZAI) == false;
+    assert ls_wired(s[0..LS_SIZE], t[0..LT_SIZE], RUNG_ZAI) == false;
     // the keyless rung needs only the probe
-    assert ls_wired(s[0..64], 2) == false;
+    assert ls_wired(s[0..LS_SIZE], t[0..LT_SIZE], 2) == false;
     s[LS_PR + 2] = PROBE_OK;
-    assert ls_wired(s[0..64], 2);
+    assert ls_wired(s[0..LS_SIZE], t[0..LT_SIZE], 2);
 }
 
 test "the_503_names_the_tried_rungs_with_their_honest_status_and_the_unwired_ones" {

@@ -2,7 +2,7 @@
 // T27 OS keys_host: where the key manager (keys.t27) touches the machine through libSystem. Two jobs, no
 // decisions (the check button, which needs Foundation, is keys_probe.t27):
 //   - the macOS Keychain, one generic-password item per key (up to MAX_KEYS a provider; account = provider
-//     name, then "<name>#2" .. "<name>#8") under the service "ai.t27.os": kc_get_n / kc_put_n / kc_del_n.
+//     name, then "<name>#2" .. "<name>#64") under the service "ai.t27.os": kc_get_n / kc_put_n / kc_del_n.
 //     The Keychain is reached ONLY by running /usr/bin/security (posix_spawn, pipes, poll, waitpid), never
 //     through SecItem calls. The window is signed ad hoc, so each rebuild is a new code identity and every
 //     SecItem read of an item asked for the login password again; the items trust /usr/bin/security, which
@@ -60,7 +60,7 @@ use t27os::pty_sys::sys_close;
 use t27os::pty_sys::sys_poll;
 use t27os::pty_sys::sys_kill;
 use t27os::pty_sys::sys_waitpid;
-use t27os::pty_client::client_set_key;
+use t27os::pty_client::client_set_key_n;
 
 pub const SIGNAL_PIPE : i32 = 13;
 pub const SIGNAL_CHLD : i32 = 20;
@@ -353,7 +353,7 @@ pub fn push_keys(fd: i32) -> u32 {
             const n : usize = kc_get_n(p, k, key[0..256]);
             if (n > 0) {
                 misses = 0;
-                if (client_set_key(fd, setkey_byte(p, k), key[0..n], reply[0..MAX_FRAME]) > 0) { pushed = pushed + 1; }
+                if (client_set_key_n(fd, p, k, key[0..n], reply[0..MAX_FRAME]) > 0) { pushed = pushed + 1; }
             } else {
                 misses = misses + 1;
             }

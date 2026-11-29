@@ -10,7 +10,7 @@
 ;     zai no keys stored                                           the profile's provider holds no key
 ;     no key in use                                                the pane has no profile (a shell, an editor,
 ;                                                                  a pane that started without a key)
-;   "key 2/6" is the key the pane holds (its number in the KEYS tab, 1 to 8, "-" when none) over the number of
+;   "key 2/6" is the key the pane holds (its number in the KEYS tab, 1 to 64, "-" when none) over the number of
 ;   keys the provider holds; "resting" counts the keys whose rest has not ended; "failovers" is the pane's own
 ;   count (pty_logic PK_DONE, ended by MAX_FAILOVERS); "next in N s" is the shortest rest left.
 ; - THE MODEL is the pane's own (what its SessionStart hook reported, or the record kept) and, when the pane has
@@ -83,7 +83,7 @@ fn put_number(out: []u8, at: usize, v: u64) -> usize {
 }
 
 /// The line, written into out (at most STATUS_LINE_MAX bytes of it are used); returns its length.
-/// profile: the profile's name, empty when the pane has none. key: the key number the pane holds (1 to 8, 0 =
+/// profile: the profile's name, empty when the pane has none. key: the key number the pane holds (1 to 64, 0 =
 /// none). keys: how many keys the provider holds. resting: how many of those still rest. failovers: the pane's
 /// count. model: the model name, empty to leave the segment out. wait_secs: seconds until the first resting key
 /// is free again (read only when every key rests).
@@ -339,4 +339,14 @@ test the_longest_real_line_fits_under_the_cap_uncut {
     // the request that fetches it is the op after OP_SETKEY (10) in pty_proto.t27
     assert OP_STATUS == 11;
     assert STATUS_LINE_MAX == 80;
+}
+
+test sixty_four_keys_format_cleanly_under_the_cap {
+    var out : [80]u8 = undefined;
+    var n : usize = rotation_line(out[0..80], "nvidia", 34, 64, 12, 4, "nemotron-3-ultra", 0);
+    assert same_bytes(out[0..n], "nvidia key 34/64 | nemotron-3-ultra | resting 12 | failovers 4");
+    n = rotation_line(out[0..80], "anthropic-api", 64, 64, 63, 99, "abcdefghijklmnopqrstuvwxyz", 0);
+    assert n == 78;
+    assert n <= STATUS_LINE_MAX;
+    assert same_bytes(out[0..n], "anthropic-api key 64/64 | abcdefghijklmnopqrstuvwx | resting 63 | failovers 99");
 }

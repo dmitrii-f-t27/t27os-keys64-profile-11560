@@ -216,6 +216,7 @@ use t27os::pty_logic::pane_keys_reset;
 use t27os::pty_logic::pane_key_get;
 use t27os::pty_logic::pane_key_shown;
 use t27os::pty_logic::list_flags_key;
+use t27os::pty_logic::key_present;
 use t27os::pty_logic::key_put;
 use t27os::pty_logic::plan_pane_keys;
 use t27os::pty_logic::plan_failover;
@@ -240,8 +241,11 @@ use t27os::keys::PROFILE_COUNT;
 use t27os::keys::FC_NONE;
 use t27os::keys::FA_KEEP;
 use t27os::keys::FA_GIVE_UP;
+use t27os::keys::SETKEY_EXT;
+use t27os::keys::P_NVIDIA;
 use t27os::keys::setkey_provider;
 use t27os::keys::setkey_number;
+use t27os::keys::setkey_ext_pack;
 use t27os::keys::scan_goes_on;
 use t27os::keys_host::kc_get_n;
 use t27os::keys::agent_uses;
@@ -850,7 +854,7 @@ fn load_keys(st: []u64, mem: []u8, mask: u32) -> u32 {
 
 fn reply(fd: i32, mem: []u8, op: u8, pane: u8, plen: usize) -> void {
     put_header(mem[O_OUT .. O_OUT + 8], op, pane, plen);
-    sys_write(fd, mem[O_OUT .. O_OUT + HEADER + plen], @as(u64, HEADER + plen));
+    if (fd >= 0) { sys_write(fd, mem[O_OUT .. O_OUT + HEADER + plen], @as(u64, HEADER + plen)); }
 }
 
 /// Darwin O_DIRECTORY. Validate the directory before allocating or relaunching.
@@ -902,7 +906,7 @@ fn handle_frame(st: []u64, mem: []u8, fd: i32, off: usize) -> void {
                 const w : u32 = @as(u32, @intCast(st[b + PF_STATUS]));
                 // the flags byte carries the pane's key number + 1 in its high nibble (0 = no key); bits 0 to 2 as before
                 const kshown : u32 = pane_key_shown(st, @as(usize, i), @as(u32, @intCast(st[b + PF_AGENT])));
-                at = put_list_entry(mem[O_OUT .. O_OUT + 128], at - O_OUT, i, @as(u32, @intCast(st[b + PF_AGENT])), list_shown(st, @as(usize, i), @as(u32, @intCast(st[b + PF_AGENT])), shown_state(w), now_ms(mem)), list_flags_key(st[b + PF_LIVE] != 0, w, kshown)) + O_OUT;
+                at = put_list_entry(mem[O_OUT .. O_OUT + 256], at - O_OUT, i, @as(u32, @intCast(st[b + PF_AGENT])), list_shown(st, @as(usize, i), @as(u32, @intCast(st[b + PF_AGENT])), shown_state(w), now_ms(mem)), list_flags_key(st[b + PF_LIVE] != 0, w, kshown)) + O_OUT;
                 if (op == OP_IDENTITIES) {
                     mem[at] = @as(u8, @intCast(st[b + PF_SPACE] & 255));
                     mem[at + 1] = @as(u8, @intCast(st[b + PF_SLOT] & 255));
@@ -994,6 +998,12 @@ fn handle_frame(st: []u64, mem: []u8, fd: i32, off: usize) -> void {
         return;
     }
     if (op == OP_SETKEY) {
+        if (pane == @as(u32, SETKEY_EXT)) {
+            if (plen < 2) { reply(fd, mem, RE_ERR, 0, 0); return; }
+            if (!put_key(st, mem, @as(u32, mem[p0]), @as(u32, mem[p0 + 1]), p0 + 2, plen - 2)) { reply(fd, mem, RE_ERR, 0, 0); return; }
+            reply(fd, mem, RE_OK, SETKEY_EXT, 0);
+            return;
+        }
         // the pane byte is the provider in its low nibble and the key number (0 = key 1) in the high one
         // (keys.t27 setkey_byte): key 1 is the frame this op always had, an older client changes nothing
         if (!put_key(st, mem, setkey_provider(pane), setkey_number(pane), p0, plen)) { reply(fd, mem, RE_ERR, 0, 0); return; }
@@ -2071,26 +2081,30 @@ pub fn main() -> void {
 // ---- the decisions are tested in pty_logic.t27; this one checks the arena layout the loop relies on ----
 
 test the_arena_regions_do_not_overlap {
-    assert O_SID + 16 * SID_CAP <= O_CWD;
-    assert O_CWD + 16 * CWD_CAP <= O_IN;
+    assert O_SID + @as(usize, MAX_PANES) * SID_CAP <= O_CWD;
+    assert O_CWD + @as(usize, MAX_PANES) * CWD_CAP <= O_IN;
     assert O_IN + MAX_CONNS * IN_CAP <= O_TMP1;
     assert O_TMP1 + 8192 <= O_TMP2;
     assert O_TMP2 + 8192 <= O_OUT;
     assert O_OUT + 4200 <= O_HOME;
     assert O_HOME + 256 <= O_POLL;
     assert O_POLL + 512 <= O_MISC;
-    assert O_MISC + 328 <= O_BIN;
-    assert O_BIN + 256 <= O_RING;
-    assert O_RING + 16 * 65536 <= O_KEYS;
+    assert (1 + MAX_CONNS + @as(usize, MAX_PANES) + 1 + RT_CONNS) * 8 <= 512;
+    assert O_MISC + 1024 <= O_BIN;
+    assert O_BIN + 4888 <= O_MODEL;
+    assert O_MODEL + @as(usize, MAX_PANES) * MODEL_CAP <= O_RING;
+    assert O_RING + @as(usize, MAX_PANES) * 65536 <= O_KEYS;
     // the key table holds MAX_KEYS keys for each of the PROVIDER_COUNT providers, then the screen carry rows
     // and the scratch for a chunk's plain text; main() sizes its arrays with these two literals
     assert O_KEYS + @as(usize, PROVIDER_COUNT) * @as(usize, MAX_KEYS) * KEY_CAP <= O_CARRY;
-    assert O_CARRY + 16 * CARRY_SLOT <= O_SCAN;
-    assert O_SCAN + SCAN_CAP <= MEM_SIZE;
-    assert MEM_SIZE == 1192136;
-    assert ST_SIZE == 564;
+    assert O_CARRY + @as(usize, MAX_PANES) * CARRY_SLOT <= O_SCAN;
+    assert O_SCAN + SCAN_CAP <= O_RTRD;
+    assert O_RTRD + RT_CONNS * RT_CAP <= MEM_SIZE;
+    assert MEM_SIZE == 2408712;
+    assert ST_SIZE == 2180;
+    assert @as(usize, MAX_PANES) * PF <= G_LISTEN;
     // the router block sits above the pane table (pty_logic.t27 negative control: at 512 it did not)
-    assert G_PANEK + 16 * PK <= G_RTL;
+    assert G_PANEK + @as(usize, MAX_PANES) * PK <= G_RTL;
     assert CARRY_SLOT == CARRY_CAP + 4;
 }
 
@@ -2388,4 +2402,87 @@ test "the_walk_body_is_an_honest_error_object" {
     assert b[n - 1] == 125;
     // {"error":{"type":"router_walk_not_wired",... -- the 'r' of the type value at 18
     assert b[17] == 34 and b[18] == 114;
+}
+
+test extended_setkey_frame_stores_nvidia_slots_thirty_four_and_sixty_four {
+    var st : [ST_SIZE]u64 = undefined;
+    var mem : [MEM_SIZE]u8 = undefined;
+    var z : usize = 0;
+    while (z < ST_SIZE) {
+        st[z] = 0;
+        z = z + 1;
+    }
+    keys_init(st[0..ST_SIZE]);
+    var ext : [64]u8 = undefined;
+    const n34 : usize = setkey_ext_pack(P_NVIDIA, 33, "nvapi-fake-slot-34", ext[0..64]);
+    assert n34 == 20;
+    const fr34 : usize = put_frame(mem[O_IN .. O_IN + 128], OP_SETKEY, SETKEY_EXT, ext[0..n34]);
+    assert fr34 > 0;
+    handle_frame(st[0..ST_SIZE], mem[0..MEM_SIZE], 0 - 1, O_IN);
+    assert mem[O_OUT] == RE_OK and mem[O_OUT + 1] == SETKEY_EXT;
+    assert key_present(st[0..ST_SIZE], P_NVIDIA, 33);
+    assert mem[key_slot(P_NVIDIA, 33)] == 18;
+    const n64 : usize = setkey_ext_pack(P_NVIDIA, 63, "nvapi-fake-slot-64", ext[0..64]);
+    assert n64 == 20;
+    const fr64 : usize = put_frame(mem[O_IN .. O_IN + 128], OP_SETKEY, SETKEY_EXT, ext[0..n64]);
+    assert fr64 > 0;
+    handle_frame(st[0..ST_SIZE], mem[0..MEM_SIZE], 0 - 1, O_IN);
+    assert mem[O_OUT] == RE_OK and mem[O_OUT + 1] == SETKEY_EXT;
+    assert key_present(st[0..ST_SIZE], P_NVIDIA, 63);
+    assert mem[key_slot(P_NVIDIA, 63)] == 18;
+    // a short SETKEY_EXT payload (plen < 2) is rejected with RE_ERR
+    ext[0] = @as(u8, @intCast(P_NVIDIA));
+    const frbad : usize = put_frame(mem[O_IN .. O_IN + 128], OP_SETKEY, SETKEY_EXT, ext[0..1]);
+    assert frbad > 0;
+    handle_frame(st[0..ST_SIZE], mem[0..MEM_SIZE], 0 - 1, O_IN);
+    assert mem[O_OUT] == RE_ERR;
+}
+
+test thirty_two_panes_attach_and_read_high_rings_without_overlap {
+    var st : [ST_SIZE]u64 = undefined;
+    var mem : [MEM_SIZE]u8 = undefined;
+    var z : usize = 0;
+    while (z < ST_SIZE) {
+        st[z] = 0;
+        z = z + 1;
+    }
+    keys_init(st[0..ST_SIZE]);
+    st[G_LISTEN] = 42;
+    st[G_RTL] = 99;
+    mem[O_KEYS] = 73;
+    var i : usize = 0;
+    while (i < @as(usize, MAX_PANES)) {
+        const b : usize = i * PF;
+        st[b + PF_USED] = 1;
+        st[b + PF_LIVE] = 1;
+        st[b + PF_AGENT] = @as(u64, i % 4);
+        st[b + PF_SPACE] = @as(u64, i / 8);
+        st[b + PF_SLOT] = @as(u64, i % 8);
+        st[b + PF_STATUS] = @as(u64, pane_step(0, P_SPAWNED));
+        pane_keys_reset(st[0..ST_SIZE], i);
+        i = i + 1;
+    }
+    assert HEADER + @as(usize, MAX_PANES) * 6 <= 256;
+    assert st[G_LISTEN] == 42 and st[G_RTL] == 99;
+    st[31 * PF + PF_TOTAL] = ring_append(ring_of(mem[0..MEM_SIZE], 31), 65534, "ok31", 4);
+    assert mem[O_KEYS] == 73;
+    const fa : usize = put_frame(mem[O_IN .. O_IN + 16], OP_ATTACH, 31, "");
+    assert fa == HEADER;
+    handle_frame(st[0..ST_SIZE], mem[0..MEM_SIZE], 0 - 1, O_IN);
+    assert mem[O_OUT] == RE_OK and mem[O_OUT + 1] == 31;
+    assert get_u64(mem[O_OUT .. O_OUT + 16], HEADER) == 65538;
+    var cur : [8]u8 = undefined;
+    put_u64(cur[0..8], 0, 65534);
+    const fr : usize = put_frame(mem[O_IN .. O_IN + 32], OP_READ, 31, cur[0..8]);
+    assert fr == HEADER + 8;
+    handle_frame(st[0..ST_SIZE], mem[0..MEM_SIZE], 0 - 1, O_IN);
+    assert mem[O_OUT] == RE_DATA and mem[O_OUT + 1] == 31;
+    assert get_u16(mem[O_OUT .. O_OUT + HEADER], 2) == 12;
+    assert mem[O_OUT + HEADER + 8] == 111 and mem[O_OUT + HEADER + 11] == 49;
+    assert mem[O_KEYS] == 73;
+    // pane 32 (MAX_PANES) is rejected with RE_ERR
+    const f32 : usize = put_frame(mem[O_IN .. O_IN + 16], OP_ATTACH, 32, "");
+    assert f32 == HEADER;
+    handle_frame(st[0..ST_SIZE], mem[0..MEM_SIZE], 0 - 1, O_IN);
+    assert mem[O_OUT] == RE_ERR;
 }
