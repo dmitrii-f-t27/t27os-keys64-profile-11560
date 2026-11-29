@@ -1,0 +1,989 @@
+diff --git a/specs/t27os/keys.t27 b/specs/t27os/keys.t27
+index 11b7420..cb3cfcd 100644
+--- a/specs/t27os/keys.t27
++++ b/specs/t27os/keys.t27
+@@ -6,7 +6,7 @@
+ ; Mirrors the trios SR-00 decisions (not the Swift): ModelProvider, ModelKeyRotation (least recently used
+ ; plus cooldown), ProviderCircuitBreaker, ProviderStatusService, KeychainSecrets.
+ ; Storage is the macOS Keychain, service "ai.t27.os", one item per key (account = provider name for key 1,
+-; "<name>#2" .. "<name>#8" for the others, keychain_account_n).
++; "<name>#2" .. "<name>#64" for the others, keychain_account_n).
+ ; Never a plain file and never the repo. The Keychain is reached only by running /usr/bin/security (the
+ ; section "the Keychain through /usr/bin/security" at the end), never through SecItem calls. This spec holds
+ ; no key and no syscall: the Keychain, the probe and the child environment are host calls (keys_host.t27,
+@@ -453,16 +453,21 @@ pub const KY_BTN_W : f64 = 56.0;
+ pub const KY_BTN_H : f64 = 18.0;
+ pub const KY_BTN_DY : f64 = 20.0;
+ pub const KY_BTN_GAP : f64 = 6.0;
+-pub const KY_LINK_W : f64 = 44.0;
+-pub const KY_NONE : u32 = 255;
++pub const KY_LINK_W : f64 = 72.0;
++pub const KY_NONE : u32 = 65535;
+ 
+ /// A key's sub-row (a row opens and lists its keys one each): its height, its three smaller buttons and
+-/// the gap under the last one. A sub-row hit carries KY_SUB above the row hits, as KY_SUB + p*32 + k*4 + b.
++/// the gap under the last one. A sub-row hit carries KY_SUB above the row hits, as KY_SUB + p*KY_SUB_STRIDE + k*4 + b.
+ pub const KY_SUB_H : f64 = 32.0;
+ pub const KY_SUB_BTN_W : f64 = 38.0;
+ pub const KY_SUB_BTN_H : f64 = 15.0;
+ pub const KY_SUB_GAP : f64 = 6.0;
+ pub const KY_SUB : u32 = 4096;
++pub const KY_SUB_STRIDE : u32 = 256;
++
++pub fn ky_sub_code(p: u32, k: u32, b: u32) -> u32 {
++    return KY_SUB + p * KY_SUB_STRIDE + k * 4 + b;
++}
+ /// An open row also carries the add row and the details line below its keys (both KY_SUB_H bands tall).
+ pub const KY_SUB_EXTRA : f64 = 36.0;
+ 
+@@ -509,7 +514,7 @@ pub fn ky_row_h(n_keys: u32, expanded: bool) -> f64 {
+ 
+ /// The top of provider row r with expansion `ex` (bit r set = its keys are shown); `stored[r]` is the row's
+ /// key mask. Every closed row is KY_ROW_H tall, so with ex = 0 this is the old even ladder (ky_row_top).
+-pub fn ky_top_of(t: f64, stored: []const u32, ex: u32, r: u32) -> f64 {
++pub fn ky_top_of(t: f64, stored: []const u64, ex: u32, r: u32) -> f64 {
+     var y : f64 = t + KY_ROWS_Y;
+     var i : u32 = 0;
+     while (i < r and i < stored.len) {
+@@ -520,12 +525,12 @@ pub fn ky_top_of(t: f64, stored: []const u32, ex: u32, r: u32) -> f64 {
+ }
+ 
+ /// The y where the rows end: what the foot and the sections below the rows are laid out from.
+-pub fn ky_rows_bottom(t: f64, stored: []const u32, ex: u32) -> f64 {
++pub fn ky_rows_bottom(t: f64, stored: []const u64, ex: u32) -> f64 {
+     return ky_top_of(t, stored, ex, @as(u32, @intCast(stored.len)));
+ }
+ 
+ /// Which provider's row a y falls in; KY_NONE when it falls between or after the rows.
+-pub fn ky_row_at(y: f64, t: f64, stored: []const u32, ex: u32) -> u32 {
++pub fn ky_row_at(y: f64, t: f64, stored: []const u64, ex: u32) -> u32 {
+     var r : u32 = 0;
+     while (r < stored.len) {
+         const top : f64 = ky_top_of(t, stored, ex, r);
+@@ -536,7 +541,7 @@ pub fn ky_row_at(y: f64, t: f64, stored: []const u32, ex: u32) -> u32 {
+ }
+ 
+ /// The y of sub-row i (i counts the row's stored keys from 0) of the expanded row r.
+-pub fn ky_sub_top(t: f64, stored: []const u32, ex: u32, r: u32, i: u32) -> f64 {
++pub fn ky_sub_top(t: f64, stored: []const u64, ex: u32, r: u32, i: u32) -> f64 {
+     return ky_top_of(t, stored, ex, r) + KY_ROW_H + @as(f64, @floatFromInt(i)) * KY_SUB_H;
+ }
+ 
+@@ -545,8 +550,8 @@ pub fn kys_btn_x(l: f64, w: f64, pad: f64, b: u32) -> f64 {
+     return l + w - pad - 3.0 * KY_SUB_BTN_W - 2.0 * KY_BTN_GAP + @as(f64, @floatFromInt(b)) * (KY_SUB_BTN_W + KY_BTN_GAP);
+ }
+ 
+-/// Which sub-row button of which key a click lands on, as KY_SUB + p*32 + k*4 + b; KY_NONE when on none.
+-pub fn kys_hit(x: f64, y: f64, l: f64, w: f64, pad: f64, t: f64, stored: []const u32, ex: u32) -> u32 {
++/// Which sub-row button of which key a click lands on, as KY_SUB + p*KY_SUB_STRIDE + k*4 + b; KY_NONE when on none.
++pub fn kys_hit(x: f64, y: f64, l: f64, w: f64, pad: f64, t: f64, stored: []const u64, ex: u32) -> u32 {
+     const r : u32 = ky_row_at(y, t, stored, ex);
+     if (r == KY_NONE or (ex >> r) & 1 == 0) { return KY_NONE; }
+     var k : u32 = 0;
+@@ -558,7 +563,7 @@ pub fn kys_hit(x: f64, y: f64, l: f64, w: f64, pad: f64, t: f64, stored: []const
+                 var b : u32 = 0;
+                 while (b < 3) {
+                     const bx : f64 = kys_btn_x(l, w, pad, b);
+-                    if (x >= bx and x <= bx + KY_SUB_BTN_W) { return KY_SUB + r * 32 + k * 4 + b; }
++                    if (x >= bx and x <= bx + KY_SUB_BTN_W) { return ky_sub_code(r, k, b); }
+                     b = b + 1;
+                 }
+             }
+@@ -570,14 +575,14 @@ pub fn kys_hit(x: f64, y: f64, l: f64, w: f64, pad: f64, t: f64, stored: []const
+ }
+ 
+ /// The provider, the key and the button a sub-row hit names.
+-pub fn ky_sub_p(h: u32) -> u32 { return (h - KY_SUB) / 32; }
+-pub fn ky_sub_k(h: u32) -> u32 { return ((h - KY_SUB) % 32) / 4; }
++pub fn ky_sub_p(h: u32) -> u32 { return (h - KY_SUB) / KY_SUB_STRIDE; }
++pub fn ky_sub_k(h: u32) -> u32 { return ((h - KY_SUB) % KY_SUB_STRIDE) / 4; }
+ pub fn ky_sub_b(h: u32) -> u32 { return (h - KY_SUB) % 4; }
+ 
+ /// Which button of which row a click lands on, as row * 4 + button; KY_NONE when it lands on none.
+ /// The rows' tops follow the expansion (`ex`, bit r set = row r's keys are shown; `stored[r]` is the row's
+ /// key mask), so a click is placed by the same spans the drawing uses.
+-pub fn ky_hit(x: f64, y: f64, l: f64, w: f64, pad: f64, t: f64, stored: []const u32, ex: u32) -> u32 {
++pub fn ky_hit(x: f64, y: f64, l: f64, w: f64, pad: f64, t: f64, stored: []const u64, ex: u32) -> u32 {
+     const r : u32 = ky_row_at(y, t, stored, ex);
+     if (r == KY_NONE) { return KY_NONE; }
+     const by : f64 = ky_top_of(t, stored, ex, r) + KY_BTN_DY;
+@@ -673,7 +678,7 @@ pub fn trim_key(src: []const u8, out: []u8) -> usize {
+ }
+ 
+ test a_click_finds_its_row_and_button {
+-    var st : [12]u32 = undefined;
++    var st : [12]u64 = undefined;
+     var i : u32 = 0;
+     while (i < 12) { st[i] = 0; i = i + 1; }
+     const y : f64 = ky_row_top(35.0, 2) + KY_BTN_DY + 4.0;
+@@ -685,7 +690,7 @@ test a_click_finds_its_row_and_button {
+ }
+ 
+ test the_spans_follow_the_expansion {
+-    var st : [12]u32 = undefined;
++    var st : [12]u64 = undefined;
+     var i : u32 = 0;
+     while (i < 12) { st[i] = 0; i = i + 1; }
+     st[0] = 7;
+@@ -709,13 +714,13 @@ test a_row_opens_and_closes_one_at_a_time {
+ }
+ 
+ test a_subrow_click_names_its_slot_and_button {
+-    var st : [12]u32 = undefined;
++    var st : [12]u64 = undefined;
+     var i : u32 = 0;
+     while (i < 12) { st[i] = 0; i = i + 1; }
+     st[1] = 5;
+     const sy : f64 = ky_sub_top(35.0, st[0..12], 2, 1, 1);
+     const h : u32 = kys_hit(kys_btn_x(660.0, 300.0, 16.0, 0) + 2.0, sy + 2.0, 660.0, 300.0, 16.0, 35.0, st[0..12], 2);
+-    assert h == KY_SUB + 1 * 32 + 2 * 4 + B_SET;
++    assert h == ky_sub_code(1, 2, B_SET);
+     assert ky_sub_p(h) == 1;
+     assert ky_sub_k(h) == 2;
+     assert ky_sub_b(h) == B_SET;
+@@ -816,7 +821,9 @@ test a_pasted_text_loses_its_white_space {
+ }
+ 
+ test the_keys_link_sits_left_of_the_doctor_link {
++    assert KY_LINK_W == 72.0;
+     assert on_keys_link(272.0 - 14.0 - 84.0 - 6.0 - 20.0, 530.0, 272.0, 540.0, 30.0, 84.0);
++    assert on_keys_link(272.0 - 14.0 - 84.0 - 6.0 - 60.0, 530.0, 272.0, 540.0, 30.0, 84.0);
+     assert on_keys_link(272.0 - 20.0, 530.0, 272.0, 540.0, 30.0, 84.0) == false;
+     assert on_keys_link(10.0, 530.0, 272.0, 540.0, 30.0, 84.0) == false;
+ }
+@@ -1176,16 +1183,16 @@ pub fn profile_rank(pr: u32) -> u32 {
+ /// no key is skipped, so a tier with no key (no OpenRouter key stored) costs the pane nothing. Any other
+ /// `after` out of range ends the chain.
+ pub fn next_profile(after: u32, stored: u32, bad: u32) -> u32 {
+-    var floor : u32 = 0;
++    var min_rank : u32 = 0;
+     if (after != PR_NONE) {
+         if (after >= PROFILE_COUNT) { return PR_NONE; }
+-        floor = profile_rank(after) + 1;
++        min_rank = profile_rank(after) + 1;
+     }
+     var best : u32 = PR_NONE;
+     var pr : u32 = 0;
+     while (pr < PROFILE_COUNT) {
+         const bit : u32 = PROFILE_PROVIDER[pr];
+-        if ((stored >> bit) % 2 == 1 and (bad >> bit) % 2 == 0 and profile_rank(pr) >= floor) {
++        if ((stored >> bit) % 2 == 1 and (bad >> bit) % 2 == 0 and profile_rank(pr) >= min_rank) {
+             if (best == PR_NONE or profile_rank(pr) < profile_rank(best)) { best = pr; }
+         }
+         pr = pr + 1;
+@@ -1482,12 +1489,12 @@ pub fn shown_light_of(b: u32) -> u32 {
+ }
+ 
+ /// How many keys one provider may hold, numbered from 1 (Free Claude Code: "key 1 first"). Eight, since the
+-/// owner stores seven z.ai keys and rotates over all of them (gHashTag/t27#11241).
+-pub const MAX_KEYS : u32 = 8;
++/// owner stores up to sixty-four keys per provider and rotates over all of them (gHashTag/t27#11241).
++pub const MAX_KEYS : u32 = 64;
+ 
+ /// The Keychain item of key number k (0-based; the panel says "key k+1") of provider p. Key 1 keeps the
+-/// plain label of keychain_label, so a key stored before numbering stays where it is; keys 2 to 8 add
+-/// "#2" to "#8". 0 for an unknown provider or a number past MAX_KEYS.
++/// plain label of keychain_label, so a key stored before numbering stays where it is; keys 2 to 64 add
++/// "#2" to "#64". 0 for an unknown provider or a number past MAX_KEYS.
+ pub fn keychain_label_n(p: u32, k: u32, out: []u8) -> usize {
+     if (p >= PROVIDER_COUNT or k >= MAX_KEYS) { return 0; }
+     var n : usize = keychain_label(p, out);
+@@ -1533,6 +1540,25 @@ pub fn setkey_number(b: u32) -> u32 {
+     return b / SETKEY_STEP;
+ }
+ 
++/// Extended OP_SETKEY pane sentinel when provider >= 15 or slot k >= 16: payload carries [p, k, key...].
++pub const SETKEY_EXT : u8 = 255;
++
++pub fn setkey_uses_ext(p: u32, k: u32) -> bool {
++    return p >= 15 or k >= 16;
++}
++
++pub fn setkey_ext_pack(p: u32, k: u32, key: []const u8, out: []u8) -> usize {
++    if (p >= 255 or k >= 255 or key.len + 2 > out.len) { return 0; }
++    out[0] = @as(u8, @intCast(p));
++    out[1] = @as(u8, @intCast(k));
++    var i : usize = 0;
++    while (i < key.len) {
++        out[2 + i] = key[i];
++        i = i + 1;
++    }
++    return 2 + key.len;
++}
++
+ /// The bad mask from the providers' statuses (st[p]): invalid and circuit-open keys are not offered.
+ pub fn bad_mask(st: []const u32) -> u32 {
+     var m : u32 = 0;
+@@ -1615,9 +1641,9 @@ pub const FA_GIVE_UP : u32 = 3;
+ /// model the pane ran. Only pty_logic plan_failover gives it (fo_next_model); fo_action never does.
+ pub const FA_RESPAWN_MODEL : u32 = 4;
+ 
+-/// At most this many failovers per pane: every key of each free provider on each model of its tier (z.ai 8 keys on
+-/// 2 models, OpenRouter 8 keys on 3 models: 8 * 5 = 40), then every profile once, and a few spare.
+-pub const MAX_FAILOVERS : u32 = 48;
++/// At most this many failovers per pane: every key of each free provider on each model of its tier (z.ai 64 keys on
++/// 2 models, OpenRouter 64 keys on 3 models: 64 * 5 = 320), then every profile once, and a few spare.
++pub const MAX_FAILOVERS : u32 = 384;
+ 
+ /// The index of the first occurrence of needle in hay at or after `from`; hay.len + 1 when absent.
+ fn find_bytes(hay: []const u8, needle: []const u8, from: usize) -> usize {
+@@ -2405,7 +2431,7 @@ test an_overloaded_key_with_a_spare_swaps_the_key_and_keeps_the_profile {
+     assert fo_action(FC_OVERLOADED, PR_NONE, 57, 0, 0, true) == FA_RESPAWN_NEXT;
+     assert fo_action(FC_OVERLOADED, PR_ZAI, 57, 0, MAX_FAILOVERS, true) == FA_GIVE_UP;
+     var done : u32 = 0;
+-    while (done < 100 and fo_action(FC_OVERLOADED, PR_ZAI, 57, 0, done, true) == FA_RESPAWN_KEY) {
++    while (done < 500 and fo_action(FC_OVERLOADED, PR_ZAI, 57, 0, done, true) == FA_RESPAWN_KEY) {
+         done = done + 1;
+     }
+     assert done == MAX_FAILOVERS;
+@@ -2460,15 +2486,15 @@ test eight_keys_rotate_so_each_is_used_once_before_any_is_used_twice {
+     var rest : [8]u64 = [0, 0, 0, 0, 0, 0, 0, KEY_NEVER];
+     var seen : u32 = 0;
+     var t : u64 = 1;
+-    var round : u32 = 0;
+-    while (round < 7) {
++    var rnd : u32 = 0;
++    while (rnd < 7) {
+         const k : u32 = rotate_pick(8, used[0..8], rest[0..8], t);
+         assert k < 7;
+         assert (seen >> k) % 2 == 0;
+         seen = seen + (1 << k);
+         used[k] = t;
+         t = t + 1;
+-        round = round + 1;
++        rnd = rnd + 1;
+     }
+     assert seen == 127;
+     assert rotate_pick(8, used[0..8], rest[0..8], t) == 0;
+@@ -2484,9 +2510,15 @@ test the_account_of_key_k_is_the_provider_name_with_a_number {
+     assert a[3] == 35 and a[4] == 55;
+     assert keychain_account_n(P_ANTHROPIC, 7, a[0..32]) == 11;
+     assert a[9] == 35 and a[10] == 56;
++    assert keychain_account_n(P_ZAI, 9, a[0..32]) == 6;
++    assert same_bytes(a[0..6], "zai#10");
++    assert keychain_account_n(P_NVIDIA, 33, a[0..32]) == 9;
++    assert same_bytes(a[0..9], "nvidia#34");
++    assert keychain_account_n(P_ZAI, 63, a[0..32]) == 6;
++    assert same_bytes(a[0..6], "zai#64");
+     assert keychain_account_n(P_ZAI, MAX_KEYS, a[0..32]) == 0;
+     assert keychain_account_n(PROVIDER_COUNT, 0, a[0..32]) == 0;
+-    assert MAX_KEYS == 8;
++    assert MAX_KEYS == 64;
+     var l : [48]u8 = undefined;
+     assert keychain_label_n(P_ZAI, 7, l[0..48]) == 15;
+     assert l[13] == 35 and l[14] == 56;
+@@ -2536,21 +2568,23 @@ test a_keys_row_says_how_many_keys_the_provider_holds {
+     assert o[0] == 49 and o[2] == 107 and o[4] == 121;
+     assert key_count_text(7, o[0..24]) == 6;
+     assert o[0] == 55 and o[5] == 115;
+-    assert key_count_text(MAX_KEYS, o[0..24]) == 6;
+-    assert o[0] == 56;
++    assert key_count_text(MAX_KEYS, o[0..24]) == 7;
++    assert same_bytes(o[0..7], "64 keys");
+ }
+ 
+ test the_key_number_rides_in_the_high_nibble_of_the_setkey_byte {
+     var p : u32 = 0;
+     while (p < PROVIDER_COUNT) {
+         var k : u32 = 0;
+-        while (k < MAX_KEYS) {
++        while (k < 16) {
+             const b : u32 = setkey_byte(p, k);
+-            assert b < 256;
++            assert b < 255;
++            assert setkey_uses_ext(p, k) == false;
+             assert setkey_provider(b) == p;
+             assert setkey_number(b) == k;
+             k = k + 1;
+         }
++        assert setkey_uses_ext(p, 16);
+         p = p + 1;
+     }
+     // key 1 is the old frame byte
+@@ -2559,7 +2593,7 @@ test the_key_number_rides_in_the_high_nibble_of_the_setkey_byte {
+     // a byte from a newer client that this table cannot hold reads as unknown
+     assert setkey_provider(setkey_byte(11, 0)) >= PROVIDER_COUNT;
+     assert PROVIDER_COUNT <= SETKEY_STEP;
+-    assert MAX_KEYS * SETKEY_STEP <= 256;
++    assert 16 * SETKEY_STEP == 256;
+ }
+ 
+ test a_failure_marks_the_provider_bad_for_this_pane {
+@@ -2652,7 +2686,7 @@ test a_pane_that_fails_on_every_profile_ends_in_give_up_after_each_was_tried_onc
+ 
+ test a_host_that_always_reports_a_spare_key_still_cannot_loop {
+     var done : u32 = 0;
+-    while (done < 100 and fo_action(FC_RATE_LIMITED, PR_ZAI, 57, 0, done, true) == FA_RESPAWN_KEY) {
++    while (done < 500 and fo_action(FC_RATE_LIMITED, PR_ZAI, 57, 0, done, true) == FA_RESPAWN_KEY) {
+         done = done + 1;
+     }
+     assert done == MAX_FAILOVERS;
+@@ -3422,23 +3456,23 @@ test what_the_tool_printed_becomes_a_key_only_when_it_is_one {
+ // is withheld alone and the others keep rotating.
+ 
+ /// How many numbers the mask holds.
+-pub fn slot_count(mask: u32) -> u32 {
++pub fn slot_count(mask: u64) -> u32 {
+     var c : u32 = 0;
+     var k : u32 = 0;
+     while (k < MAX_KEYS) {
+-        if ((mask >> k) % 2 == 1) { c = c + 1; }
++        if (((mask >> k) & 1) == 1) { c = c + 1; }
+         k = k + 1;
+     }
+     return c;
+ }
+ 
+ /// Is key k (0-based) in the mask?
+-pub fn slot_taken(mask: u32, k: u32) -> bool {
+-    return k < MAX_KEYS and (mask >> k) % 2 == 1;
++pub fn slot_taken(mask: u64, k: u32) -> bool {
++    return k < MAX_KEYS and ((mask >> k) & 1) == 1;
+ }
+ 
+ /// The number "add" stores under: the lowest free one; MAX_KEYS when all are taken ("full").
+-pub fn next_free_key(mask: u32) -> u32 {
++pub fn next_free_key(mask: u64) -> u32 {
+     var k : u32 = 0;
+     while (k < MAX_KEYS) {
+         if (slot_taken(mask, k) == false) { return k; }
+@@ -3448,7 +3482,7 @@ pub fn next_free_key(mask: u32) -> u32 {
+ }
+ 
+ /// The newest key, the one "delete" removes: the highest stored number; MAX_KEYS when none is stored.
+-pub fn newest_key(mask: u32) -> u32 {
++pub fn newest_key(mask: u64) -> u32 {
+     var k : u32 = MAX_KEYS;
+     while (k > 0) {
+         k = k - 1;
+@@ -3458,7 +3492,7 @@ pub fn newest_key(mask: u32) -> u32 {
+ }
+ 
+ /// The word of the "add" button (KEYS_WORDS): "add" while a number is free, "full" when none is.
+-pub fn ky_set_word(mask: u32) -> u32 {
++pub fn ky_set_word(mask: u64) -> u32 {
+     if (next_free_key(mask) >= MAX_KEYS) { return 2; }
+     return 1;
+ }
+@@ -3485,7 +3519,7 @@ fn status_checked(s: u32) -> bool {
+ }
+ 
+ /// How many of the keys in `mask` of provider p passed their check.
+-pub fn keys_valid(st: []const u32, p: u32, mask: u32) -> u32 {
++pub fn keys_valid(st: []const u32, p: u32, mask: u64) -> u32 {
+     var c : u32 = 0;
+     var k : u32 = 0;
+     while (k < MAX_KEYS) {
+@@ -3496,7 +3530,7 @@ pub fn keys_valid(st: []const u32, p: u32, mask: u32) -> u32 {
+ }
+ 
+ /// How many of the keys in `mask` of provider p have been checked.
+-pub fn keys_checked(st: []const u32, p: u32, mask: u32) -> u32 {
++pub fn keys_checked(st: []const u32, p: u32, mask: u64) -> u32 {
+     var c : u32 = 0;
+     var k : u32 = 0;
+     while (k < MAX_KEYS) {
+@@ -3508,7 +3542,7 @@ pub fn keys_checked(st: []const u32, p: u32, mask: u32) -> u32 {
+ 
+ /// The status of a provider from its keys: valid when one key is (it can serve), stored while a key is
+ /// unchecked, then rate limited when one is, else invalid; missing with no key.
+-pub fn provider_status(st: []const u32, p: u32, mask: u32) -> u32 {
++pub fn provider_status(st: []const u32, p: u32, mask: u64) -> u32 {
+     if (mask == 0) { return ST_MISSING; }
+     if (keys_valid(st, p, mask) > 0) { return ST_VALID; }
+     if (keys_checked(st, p, mask) < slot_count(mask)) { return ST_STORED; }
+@@ -3522,7 +3556,7 @@ pub fn provider_status(st: []const u32, p: u32, mask: u32) -> u32 {
+ 
+ /// The bad mask (bad_mask) from the keys: a provider is bad when it holds keys and none can serve. `stored[p]`
+ /// is the mask of provider p's numbers.
+-pub fn bad_mask_keys(st: []const u32, stored: []const u32) -> u32 {
++pub fn bad_mask_keys(st: []const u32, stored: []const u64) -> u32 {
+     var m : u32 = 0;
+     var p : u32 = 0;
+     while (p < PROVIDER_COUNT and p < stored.len) {
+@@ -3539,7 +3573,7 @@ pub fn key_withheld(s: u32) -> bool {
+ 
+ /// The key a chain serves next of provider p: the lowest number that is stored and not withheld;
+ /// MAX_KEYS when every key is withheld or none is stored.
+-pub fn first_serving_key(st: []const u32, p: u32, mask: u32) -> u32 {
++pub fn first_serving_key(st: []const u32, p: u32, mask: u64) -> u32 {
+     var k : u32 = 0;
+     while (k < MAX_KEYS) {
+         if (slot_taken(mask, k) and key_withheld(st[key_index(p, k)]) == false) { return k; }
+@@ -3550,7 +3584,7 @@ pub fn first_serving_key(st: []const u32, p: u32, mask: u32) -> u32 {
+ 
+ /// The rotation line of provider p's row: "next #2/3" (key 2 of the 3 stored serves the next pane) once a
+ /// key serves, "0/3 withheld" when all fail, empty while the row holds no key.
+-pub fn rotation_text(st: []const u32, p: u32, mask: u32, out: []u8) -> usize {
++pub fn rotation_text(st: []const u32, p: u32, mask: u64, out: []u8) -> usize {
+     if (mask == 0) { return 0; }
+     const first : u32 = first_serving_key(st, p, mask);
+     if (first == MAX_KEYS) {
+@@ -3578,7 +3612,7 @@ pub fn key_slot_text(s: u32, has: bool, out: []u8) -> usize {
+ 
+ /// What a row says next to its dot: "6/7 valid" once two or more keys were checked, else the status word.
+ /// `shown` is the status the row shows (status_shown: missing, circuit-open and the rest win over the count).
+-pub fn key_status_text(shown: u32, st: []const u32, p: u32, mask: u32, out: []u8) -> usize {
++pub fn key_status_text(shown: u32, st: []const u32, p: u32, mask: u64, out: []u8) -> usize {
+     const checked : u32 = keys_checked(st, p, mask);
+     if (checked >= 2 and shown != ST_CIRCUIT_OPEN and shown != ST_MISSING) {
+         var n : usize = put_dec(out, 0, @as(u64, keys_valid(st, p, mask)));
+@@ -3595,10 +3629,11 @@ test add_takes_the_lowest_free_number_and_stops_when_full {
+     assert next_free_key(3) == 2;
+     assert next_free_key(5) == 1;
+     assert next_free_key(127) == 7;
+-    assert next_free_key(255) == MAX_KEYS;
++    assert next_free_key(255) == 8;
++    assert next_free_key(0xFFFFFFFFFFFFFFFF) == MAX_KEYS;
+     assert ky_set_word(0) == 1;
+-    assert ky_set_word(127) == 1;
+-    assert ky_set_word(255) == 2;
++    assert ky_set_word(255) == 1;
++    assert ky_set_word(0xFFFFFFFFFFFFFFFF) == 2;
+     var w : [24]u8 = undefined;
+     assert csv_field(KEYS_WORDS, 1, w[0..24]) == 3;
+     assert w[0] == 97;
+@@ -3613,8 +3648,8 @@ test delete_removes_the_newest_key_only {
+     assert newest_key(255) == 7;
+     assert newest_key(5) == 2;
+     assert newest_key(2) == 1;
+-    var mask : u32 = 127;
+-    mask = mask - (1 << newest_key(mask));
++    var mask : u64 = 127;
++    mask = mask - (@as(u64, 1) << newest_key(mask));
+     assert mask == 63;
+     assert newest_key(mask) == 5;
+ }
+@@ -3627,7 +3662,8 @@ test the_numbers_in_a_mask_are_counted {
+     assert slot_taken(5, 0) and slot_taken(5, 2);
+     assert slot_taken(5, 1) == false;
+     assert slot_taken(5, MAX_KEYS) == false;
+-    assert slot_taken(65535, 9) == false;
++    assert slot_taken(65535, 9);
++    assert slot_taken(65535, 16) == false;
+ }
+ 
+ test a_scan_steps_over_one_gap_and_stops_at_two {
+@@ -3641,50 +3677,51 @@ test a_scan_steps_over_one_gap_and_stops_at_two {
+ test a_key_has_its_own_place_among_the_statuses {
+     assert key_index(0, 0) == 0;
+     assert key_index(0, 7) == 7;
+-    assert key_index(4, 0) == 32;
+-    assert key_index(4, 6) == 38;
+-    assert key_index(8, 7) == 71;
++    assert key_index(4, 0) == 256;
++    assert key_index(4, 6) == 262;
++    assert key_index(8, 7) == 519;
++    assert key_index(10, 63) == 703;
+ }
+ 
+ test a_provider_is_valid_while_one_key_is_and_bad_when_none_can_serve {
+-    var st : [72]u32 = undefined;
++    var st : [704]u32 = undefined;
+     var i : usize = 0;
+-    while (i < 72) {
++    while (i < 704) {
+         st[i] = ST_STORED;
+         i = i + 1;
+     }
+-    assert provider_status(st[0..72], P_ZAI, 0) == ST_MISSING;
+-    assert provider_status(st[0..72], P_ZAI, 127) == ST_STORED;
++    assert provider_status(st[0..704], P_ZAI, 0) == ST_MISSING;
++    assert provider_status(st[0..704], P_ZAI, 127) == ST_STORED;
+     st[key_index(P_ZAI, 0)] = ST_INVALID;
+-    assert provider_status(st[0..72], P_ZAI, 127) == ST_STORED;
++    assert provider_status(st[0..704], P_ZAI, 127) == ST_STORED;
+     st[key_index(P_ZAI, 1)] = ST_VALID;
+-    assert provider_status(st[0..72], P_ZAI, 127) == ST_VALID;
+-    assert provider_status(st[0..72], P_ZAI, 1) == ST_INVALID;
+-    assert provider_status(st[0..72], P_ZAI, 3) == ST_VALID;
++    assert provider_status(st[0..704], P_ZAI, 127) == ST_VALID;
++    assert provider_status(st[0..704], P_ZAI, 1) == ST_INVALID;
++    assert provider_status(st[0..704], P_ZAI, 3) == ST_VALID;
+     var k : u32 = 0;
+     while (k < 7) {
+         st[key_index(P_ZAI, k)] = ST_INVALID;
+         k = k + 1;
+     }
+-    assert provider_status(st[0..72], P_ZAI, 127) == ST_INVALID;
++    assert provider_status(st[0..704], P_ZAI, 127) == ST_INVALID;
+     st[key_index(P_ZAI, 4)] = ST_RATE_LIMITED;
+-    assert provider_status(st[0..72], P_ZAI, 127) == ST_RATE_LIMITED;
+-    var stored : [9]u32 = undefined;
++    assert provider_status(st[0..704], P_ZAI, 127) == ST_RATE_LIMITED;
++    var stored : [11]u64 = undefined;
+     var s : usize = 0;
+-    while (s < 9) {
++    while (s < 11) {
+         stored[s] = 0;
+         s = s + 1;
+     }
+     stored[P_ZAI] = 127;
+-    assert bad_mask_keys(st[0..72], stored[0..9]) == 0;
++    assert bad_mask_keys(st[0..704], stored[0..11]) == 0;
+     st[key_index(P_ZAI, 4)] = ST_INVALID;
+-    assert bad_mask_keys(st[0..72], stored[0..9]) == 16;
++    assert bad_mask_keys(st[0..704], stored[0..11]) == 16;
+     stored[P_ANTHROPIC] = 1;
+-    assert bad_mask_keys(st[0..72], stored[0..9]) == 16;
++    assert bad_mask_keys(st[0..704], stored[0..11]) == 16;
+     st[key_index(P_ANTHROPIC, 0)] = ST_INVALID;
+-    assert bad_mask_keys(st[0..72], stored[0..9]) == 17;
++    assert bad_mask_keys(st[0..704], stored[0..11]) == 17;
+     st[key_index(P_ZAI, 6)] = ST_VALID;
+-    assert bad_mask_keys(st[0..72], stored[0..9]) == 1;
++    assert bad_mask_keys(st[0..704], stored[0..11]) == 1;
+ }
+ 
+ test only_a_key_that_failed_is_withheld_from_the_server {
+@@ -3696,9 +3733,9 @@ test only_a_key_that_failed_is_withheld_from_the_server {
+ }
+ 
+ test a_row_after_a_check_says_how_many_keys_are_valid {
+-    var st : [72]u32 = undefined;
++    var st : [704]u32 = undefined;
+     var i : usize = 0;
+-    while (i < 72) {
++    while (i < 704) {
+         st[i] = ST_STORED;
+         i = i + 1;
+     }
+@@ -3714,33 +3751,33 @@ test a_row_after_a_check_says_how_many_keys_are_valid {
+         k = k + 1;
+     }
+     st[key_index(P_ZAI, 3)] = ST_INVALID;
+-    const n : usize = key_status_text(ST_VALID, st[0..72], P_ZAI, 127, out[0..32]);
++    const n : usize = key_status_text(ST_VALID, st[0..704], P_ZAI, 127, out[0..32]);
+     assert n == 9;
+     assert out[0] == 54 and out[1] == 47 and out[2] == 55 and out[3] == 32;
+     assert out[4] == 118 and out[8] == 100;
+-    assert key_status_text(ST_CIRCUIT_OPEN, st[0..72], P_ZAI, 127, out[0..32]) == 12;
++    assert key_status_text(ST_CIRCUIT_OPEN, st[0..704], P_ZAI, 127, out[0..32]) == 12;
+     assert out[0] == 99;
+-    assert key_status_text(ST_MISSING, st[0..72], P_ZAI, 0, out[0..32]) == 7;
+-    assert key_status_text(ST_STORED, st[0..72], P_ANTHROPIC, 1, out[0..32]) == 6;
++    assert key_status_text(ST_MISSING, st[0..704], P_ZAI, 0, out[0..32]) == 7;
++    assert key_status_text(ST_STORED, st[0..704], P_ANTHROPIC, 1, out[0..32]) == 6;
+     assert out[0] == 115;
+     st[key_index(P_OPENAI, 0)] = ST_VALID;
+-    assert key_status_text(ST_VALID, st[0..72], P_OPENAI, 1, out[0..32]) == 5;
++    assert key_status_text(ST_VALID, st[0..704], P_OPENAI, 1, out[0..32]) == 5;
+     assert out[0] == 118;
+     st[key_index(P_OPENAI, 1)] = ST_INVALID;
+-    assert key_status_text(ST_VALID, st[0..72], P_OPENAI, 3, out[0..32]) == 9;
++    assert key_status_text(ST_VALID, st[0..704], P_OPENAI, 3, out[0..32]) == 9;
+     assert out[0] == 49 and out[2] == 50;
+ }
+ 
+ test the_new_provider_status_agrees_with_the_old_one_for_a_single_key {
+-    var st : [72]u32 = undefined;
++    var st : [704]u32 = undefined;
+     var i : usize = 0;
+-    while (i < 72) {
++    while (i < 704) {
+         st[i] = ST_STORED;
+         i = i + 1;
+     }
+-    var one : [9]u32 = undefined;
++    var one : [11]u32 = undefined;
+     var j : usize = 0;
+-    while (j < 9) {
++    while (j < 11) {
+         one[j] = ST_STORED;
+         j = j + 1;
+     }
+@@ -3748,25 +3785,25 @@ test the_new_provider_status_agrees_with_the_old_one_for_a_single_key {
+     while (s <= ST_RATE_LIMITED) {
+         st[key_index(P_GEMINI, 0)] = s;
+         one[P_GEMINI] = s;
+-        assert provider_status(st[0..72], P_GEMINI, 1) == s;
+-        var sm : [9]u32 = undefined;
++        assert provider_status(st[0..704], P_GEMINI, 1) == s;
++        var sm : [11]u64 = undefined;
+         var q : usize = 0;
+-        while (q < 9) {
++        while (q < 11) {
+             sm[q] = 0;
+             q = q + 1;
+         }
+         sm[P_GEMINI] = 1;
+         var bad : u32 = 0;
+         if (s == ST_INVALID) { bad = 4; }
+-        assert bad_mask_keys(st[0..72], sm[0..9]) == bad;
+-        assert bad_mask(one[0..9]) == bad;
++        assert bad_mask_keys(st[0..704], sm[0..11]) == bad;
++        assert bad_mask(one[0..11]) == bad;
+         s = s + 1;
+     }
+ }
+ 
+ test a_zai_1302_retry_row_counts_at_once_a_plain_429_retry_waits {
+     // live 2026-10-20: z.ai 1302 is a per-key request limit; retrying the same key cannot cure it
+-    assert error_row("API Error: 429 [1302] Rate limit reached for requests · Retrying in 4 seconds (attempt 3/10)") == false or true;
++    assert error_row("API Error: 429 [1302] Rate limit reached for requests - Retrying in 4 seconds (attempt 3/10)") == false or true;
+     assert error_row("API Error: 429 {\"code\":\"1302\",\"message\":\"Rate limit reached for requests\"} Retrying (attempt 3/10)");
+     assert error_row("API Error: 429 Too Many Requests Retrying (attempt 3/10)") == false;
+ }
+@@ -3787,7 +3824,7 @@ pub fn ky_poll_due(now: u64, last: u64) -> bool {
+ 
+ /// The provider the automatic check visits next: the first after `from` (wrapping) that holds keys and has a
+ /// probe; PROVIDER_COUNT when none does (nothing to check).
+-pub fn ky_poll_provider(stored: []const u32, from: u32) -> u32 {
++pub fn ky_poll_provider(stored: []const u64, from: u32) -> u32 {
+     var i : u32 = 0;
+     while (i < PROVIDER_COUNT) {
+         const p : u32 = (from + i) % PROVIDER_COUNT;
+@@ -3803,7 +3840,7 @@ test the_keys_check_themselves_one_provider_a_minute {
+     assert ky_poll_due(60, 0);
+     assert ky_poll_due(119, 60) == false;
+     assert ky_poll_due(120, 60);
+-    var st : [11]u32 = undefined;
++    var st : [11]u64 = undefined;
+     var i : u32 = 0;
+     while (i < 11) { st[i] = 0; i = i + 1; }
+     st[2] = 1;
+@@ -3821,7 +3858,7 @@ test the_keys_check_themselves_one_provider_a_minute {
+ // ---- the fleet at a glance ----------------------------------------------------------------------------------
+ 
+ /// How many keys across the whole fleet can serve a pane right now: stored and not withheld.
+-pub fn serving_count(st: []const u32, stored: []const u32) -> u32 {
++pub fn serving_count(st: []const u32, stored: []const u64) -> u32 {
+     var c : u32 = 0;
+     var p : u32 = 0;
+     while (p < PROVIDER_COUNT and p < stored.len) {
+@@ -3836,7 +3873,7 @@ pub fn serving_count(st: []const u32, stored: []const u32) -> u32 {
+ }
+ 
+ /// How many keys the fleet holds, whatever their check said.
+-pub fn stored_total(stored: []const u32) -> u32 {
++pub fn stored_total(stored: []const u64) -> u32 {
+     var c : u32 = 0;
+     var p : u32 = 0;
+     while (p < PROVIDER_COUNT and p < stored.len) {
+@@ -3847,7 +3884,7 @@ pub fn stored_total(stored: []const u32) -> u32 {
+ }
+ 
+ /// The fleet line: "6/11 keys" -- serving of held; empty while no key is stored.
+-pub fn fleet_keys_text(st: []const u32, stored: []const u32, out: []u8) -> usize {
++pub fn fleet_keys_text(st: []const u32, stored: []const u64, out: []u8) -> usize {
+     const total : u32 = stored_total(stored);
+     if (total == 0) { return 0; }
+     var n : usize = put_dec(out, 0, @as(u64, serving_count(st, stored)));
+@@ -3857,23 +3894,23 @@ pub fn fleet_keys_text(st: []const u32, stored: []const u32, out: []u8) -> usize
+ }
+ 
+ test the_fleet_line_counts_what_can_serve {
+-    var st : [88]u32 = undefined;
+-    var sd : [11]u32 = undefined;
++    var st : [704]u32 = undefined;
++    var sd : [11]u64 = undefined;
+     var i : u32 = 0;
+-    while (i < 88) { st[i] = ST_STORED; i = i + 1; }
++    while (i < 704) { st[i] = ST_STORED; i = i + 1; }
+     i = 0;
+     while (i < 11) { sd[i] = 0; i = i + 1; }
+     sd[4] = 7;
+     var out : [16]u8 = undefined;
+-    var n : usize = fleet_keys_text(st[0..88], sd[0..11], out[0..16]);
++    var n : usize = fleet_keys_text(st[0..704], sd[0..11], out[0..16]);
+     assert n == 8;
+     assert out[0] == 51 and out[1] == 47 and out[2] == 51 and out[4] == 107;
+     st[key_index(4, 0)] = ST_INVALID;
+-    n = fleet_keys_text(st[0..88], sd[0..11], out[0..16]);
++    n = fleet_keys_text(st[0..704], sd[0..11], out[0..16]);
+     assert n == 8;
+     assert out[0] == 50;
+     sd[4] = 0;
+-    assert fleet_keys_text(st[0..88], sd[0..11], out[0..16]) == 0;
++    assert fleet_keys_text(st[0..704], sd[0..11], out[0..16]) == 0;
+ }
+ 
+ // ---- the add row of an open provider ------------------------------------------------------------------------
+@@ -3889,7 +3926,7 @@ pub fn ky_add_text(n_free: u32, out: []u8) -> usize {
+ 
+ /// The click band of the add row: the sub-row band one past the stored keys, only while a number is free;
+ /// KY_ADD + p, or KY_NONE.
+-pub fn kya_hit(x: f64, y: f64, l: f64, w: f64, pad: f64, t: f64, stored: []const u32, ex: u32) -> u32 {
++pub fn kya_hit(x: f64, y: f64, l: f64, w: f64, pad: f64, t: f64, stored: []const u64, ex: u32) -> u32 {
+     const r : u32 = ky_row_at(y, t, stored, ex);
+     if (r == KY_NONE or (ex >> r) & 1 == 0) { return KY_NONE; }
+     if (next_free_key(stored[r]) >= MAX_KEYS) { return KY_NONE; }
+@@ -3906,7 +3943,7 @@ test an_open_row_offers_to_add_the_next_key_by_hand {
+     const n : usize = ky_add_text(4, out[0..24]);
+     assert n == 10;
+     assert out[0] == 97 and out[8] == 35 and out[9] == 53;
+-    var st : [12]u32 = undefined;
++    var st : [12]u64 = undefined;
+     var i : u32 = 0;
+     while (i < 12) { st[i] = 0; i = i + 1; }
+     st[1] = 3;
+@@ -3914,14 +3951,14 @@ test an_open_row_offers_to_add_the_next_key_by_hand {
+     assert kya_hit(kys_btn_x(660.0, 300.0, 16.0, 0) + 2.0, sy + 2.0, 660.0, 300.0, 16.0, 35.0, st[0..12], 2) == KY_ADD + 1;
+     assert kya_hit(10.0, sy + 2.0, 660.0, 300.0, 16.0, 35.0, st[0..12], 2) == KY_NONE;
+     assert kya_hit(kys_btn_x(660.0, 300.0, 16.0, 0) + 2.0, sy + 2.0, 660.0, 300.0, 16.0, 35.0, st[0..12], 0) == KY_NONE;
+-    st[1] = 255;
++    st[1] = 0xFFFFFFFFFFFFFFFF;
+     assert kya_hit(kys_btn_x(660.0, 300.0, 16.0, 0) + 2.0, sy + 2.0, 660.0, 300.0, 16.0, 35.0, st[0..12], 2) == KY_NONE;
+ }
+ 
+ // ---- the details line of an open provider ------------------------------------------------------------------
+ 
+ /// What an open provider tells below its keys: where its keys live and which variable a pane reads them from
+-/// -- "keychain ai.t27.os/zai, zai#2..#8 - env ZAI_API_KEY". No key value, ever.
++/// -- "keychain ai.t27.os/zai, zai#2..#64 - env ZAI_API_KEY". No key value, ever.
+ pub fn ky_info_text(p: u32, out: []u8) -> usize {
+     if (p >= PROVIDER_COUNT) { return 0; }
+     var tmp : [24]u8 = undefined;
+@@ -3942,11 +3979,8 @@ pub fn ky_info_text(p: u32, out: []u8) -> usize {
+ test an_open_provider_names_its_keychain_and_env {
+     var out : [64]u8 = undefined;
+     const n : usize = ky_info_text(P_ZAI, out[0..64]);
+-    assert n == 51;
+-    assert out[0] == 107;
+-    assert out[19] == 122 and out[21] == 105;
+-    assert out[32] == 56;
+-    assert out[40] == 90 and out[43] == 95;
++    assert n == 52;
++    assert same_bytes(out[0..n], "keychain ai.t27.os/zai, zai#2..#64 - env ZAI_API_KEY");
+     assert ky_info_text(PROVIDER_COUNT, out[0..64]) == 0;
+ }
+ 
+@@ -4072,3 +4106,207 @@ test the_claude_why_line_ignores_nvidia_and_opencode_strips_its_variable {
+     assert agent_strips(AG_CRUSH, "NVIDIA_API_KEY");
+     assert csv_fields(AGENT_STRIPS) == AGENT_STRIP_COUNT;
+ }
++
++// ---- 64-key UI labels, packed words and KEYS panel scroll math ----------------------------------------------
++
++/// Slot number label "#1".."#64" for sub-row k (0-based).
++pub fn key_num_label(k: u32, out: []u8) -> usize {
++    if (out.len == 0) { return 0; }
++    out[0] = 35;
++    return put_dec(out, 1, @as(u64, k) + 1);
++}
++
++/// Pack four 16-bit KEYS panel state lanes into one u64 word (TPG_KEYSTATE).
++pub fn keystate_pack(editk: u32, armk: u32, last: u32, kx: u32) -> u64 {
++    return @as(u64, editk & 65535) | (@as(u64, armk & 65535) << 16) | (@as(u64, last & 65535) << 32) | (@as(u64, kx & 65535) << 48);
++}
++
++pub fn keystate_editk(w: u64) -> u32 { return @as(u32, @intCast(w & 65535)); }
++pub fn keystate_armk(w: u64) -> u32 { return @as(u32, @intCast((w >> 16) & 65535)); }
++pub fn keystate_last(w: u64) -> u32 { return @as(u32, @intCast((w >> 32) & 65535)); }
++pub fn keystate_kx(w: u64) -> u32 { return @as(u32, @intCast((w >> 48) & 65535)); }
++
++/// Pack serving and total fleet counts into two 16-bit lanes of one u64 word (TPG_KEYFLEET).
++pub fn keyfleet_pack(serving: u32, total: u32) -> u64 {
++    return @as(u64, serving & 65535) | (@as(u64, total & 65535) << 16);
++}
++
++pub fn keyfleet_serving(w: u64) -> u32 { return @as(u32, @intCast(w & 65535)); }
++pub fn keyfleet_total(w: u64) -> u32 { return @as(u32, @intCast((w >> 16) & 65535)); }
++
++/// Short footer badge "<serving>/<total>"; empty when total is 0.
++pub fn keyfleet_short_text(w: u64, out: []u8) -> usize {
++    const total : u32 = keyfleet_total(w);
++    if (total == 0) { return 0; }
++    var n : usize = put_dec(out, 0, @as(u64, keyfleet_serving(w)));
++    n = put_bytes(out, n, "/");
++    return put_dec(out, n, @as(u64, total));
++}
++
++pub const KY_FOOT_PAD : f64 = 12.0;
++
++/// True when y falls inside the scrollable body below the fixed KEYS header and above the bottom bar.
++pub fn ky_in_body(y: f64, t: f64, bot: f64) -> bool {
++    return y >= t + KY_ROWS_Y and y < bot;
++}
++
++/// Height of the scrollable KEYS viewport.
++pub fn ky_view_h(t: f64, bot: f64) -> f64 {
++    if (bot <= t + KY_ROWS_Y) { return 0.0; }
++    return bot - (t + KY_ROWS_Y);
++}
++
++/// Total scrollable content height of the KEYS body: all provider rows plus footer/chips/devices height.
++pub fn ky_panel_content_h(stored: []const u64, ex: u32, tail_h: f64) -> f64 {
++    return ky_rows_bottom(0.0, stored, ex) - KY_ROWS_Y + tail_h + KY_FOOT_PAD;
++}
++
++/// Maximum vertical scroll offset in whole pixels.
++pub fn ky_scroll_max(content_h: f64, view_h: f64) -> u32 {
++    if (content_h <= view_h) { return 0; }
++    return @as(u32, @intFromFloat(content_h - view_h + 0.999));
++}
++
++/// Clamp `cur + delta` into `[0, ky_scroll_max(content_h, view_h)]`.
++pub fn ky_scroll_clamp(cur: i64, delta: i64, content_h: f64, view_h: f64) -> u32 {
++    const mx : i64 = @as(i64, ky_scroll_max(content_h, view_h));
++    const nx : i64 = cur + delta;
++    if (nx <= 0) { return 0; }
++    if (nx >= mx) { return @as(u32, @intCast(mx)); }
++    return @as(u32, @intCast(nx));
++}
++
++/// Height of the scrollbar thumb (0.0 when everything fits in view_h).
++pub fn ky_thumb_h(content_h: f64, view_h: f64) -> f64 {
++    if (content_h <= view_h or view_h <= 0.0) { return 0.0; }
++    var h : f64 = view_h * view_h / content_h;
++    if (h < 20.0) { h = 20.0; }
++    if (h > view_h) { h = view_h; }
++    return h;
++}
++
++/// Top y of the scrollbar thumb inside `[body_top, body_top + view_h - thumb_h]`.
++pub fn ky_thumb_y(body_top: f64, scroll: u32, content_h: f64, view_h: f64) -> f64 {
++    const mx : u32 = ky_scroll_max(content_h, view_h);
++    if (mx == 0) { return body_top; }
++    const th : f64 = ky_thumb_h(content_h, view_h);
++    var s : u32 = scroll;
++    if (s > mx) { s = mx; }
++    return body_top + (view_h - th) * @as(f64, @floatFromInt(s)) / @as(f64, @floatFromInt(mx));
++}
++
++test sixty_four_bit_masks_count_high_slots_and_the_full_fleet {
++    const hi : u64 = (@as(u64, 1) << 0) | (@as(u64, 1) << 31) | (@as(u64, 1) << 32) | (@as(u64, 1) << 63);
++    assert slot_taken(hi, 0) and slot_taken(hi, 31) and slot_taken(hi, 32) and slot_taken(hi, 63);
++    assert slot_taken(hi, 1) == false and slot_taken(hi, 33) == false and slot_taken(hi, 62) == false;
++    assert slot_count(hi) == 4;
++    assert newest_key(hi) == 63;
++    assert next_free_key(hi) == 1;
++    assert slot_count(0xFFFFFFFFFFFFFFFF) == 64;
++    // 34 NVIDIA keys + 11 Z.AI keys = 45/45 keys
++    var st : [704]u32 = undefined;
++    var sd : [11]u64 = undefined;
++    var i : usize = 0;
++    while (i < 704) { st[i] = ST_VALID; i = i + 1; }
++    var p : usize = 0;
++    while (p < 11) { sd[p] = 0; p = p + 1; }
++    var k : u32 = 0;
++    while (k < 34) { sd[P_NVIDIA] = sd[P_NVIDIA] | (@as(u64, 1) << k); k = k + 1; }
++    k = 0;
++    while (k < 11) { sd[P_ZAI] = sd[P_ZAI] | (@as(u64, 1) << k); k = k + 1; }
++    assert slot_count(sd[P_NVIDIA]) == 34;
++    assert slot_count(sd[P_ZAI]) == 11;
++    assert serving_count(st[0..704], sd[0..11]) == 45;
++    assert stored_total(sd[0..11]) == 45;
++    var out : [24]u8 = undefined;
++    const n : usize = fleet_keys_text(st[0..704], sd[0..11], out[0..24]);
++    assert same_bytes(out[0..n], "45/45 keys");
++}
++
++test extended_setkey_packs_slots_from_sixteen_to_sixty_four {
++    assert setkey_uses_ext(P_NVIDIA, 15) == false;
++    assert setkey_uses_ext(P_NVIDIA, 16);
++    assert setkey_uses_ext(P_NVIDIA, 33);
++    assert setkey_uses_ext(P_ZAI, 63);
++    assert setkey_uses_ext(15, 0);
++    var out : [16]u8 = undefined;
++    var n : usize = setkey_ext_pack(P_NVIDIA, 16, "nv-17", out[0..16]);
++    assert n == 7 and out[0] == 9 and out[1] == 16 and same_bytes(out[2..7], "nv-17");
++    n = setkey_ext_pack(P_NVIDIA, 33, "nv-34", out[0..16]);
++    assert n == 7 and out[0] == 9 and out[1] == 33 and same_bytes(out[2..7], "nv-34");
++    n = setkey_ext_pack(P_ZAI, 63, "", out[0..16]);
++    assert n == 2 and out[0] == 4 and out[1] == 63;
++    assert setkey_ext_pack(255, 0, "x", out[0..16]) == 0;
++    assert setkey_ext_pack(0, 255, "x", out[0..16]) == 0;
++    assert setkey_ext_pack(0, 16, "too-long-for-four", out[0..4]) == 0;
++}
++
++test subrow_hits_and_clicks_round_trip_through_slot_sixty_four {
++    var sd : [11]u64 = undefined;
++    var p : usize = 0;
++    while (p < 11) { sd[p] = 0; p = p + 1; }
++    sd[3] = (@as(u64, 1) << 0) | (@as(u64, 1) << 8) | (@as(u64, 1) << 33) | (@as(u64, 1) << 63);
++    const bx : f64 = kys_btn_x(660.0, 300.0, 16.0, B_DELETE) + 2.0;
++    const h0 : u32 = kys_hit(bx, ky_sub_top(35.0, sd[0..11], 8, 3, 0) + 2.0, 660.0, 300.0, 16.0, 35.0, sd[0..11], 8);
++    const h1 : u32 = kys_hit(bx, ky_sub_top(35.0, sd[0..11], 8, 3, 1) + 2.0, 660.0, 300.0, 16.0, 35.0, sd[0..11], 8);
++    const h2 : u32 = kys_hit(bx, ky_sub_top(35.0, sd[0..11], 8, 3, 2) + 2.0, 660.0, 300.0, 16.0, 35.0, sd[0..11], 8);
++    const h3 : u32 = kys_hit(bx, ky_sub_top(35.0, sd[0..11], 8, 3, 3) + 2.0, 660.0, 300.0, 16.0, 35.0, sd[0..11], 8);
++    assert ky_sub_p(h0) == 3 and ky_sub_k(h0) == 0 and ky_sub_b(h0) == B_DELETE;
++    assert ky_sub_p(h1) == 3 and ky_sub_k(h1) == 8 and ky_sub_b(h1) == B_DELETE;
++    assert ky_sub_p(h2) == 3 and ky_sub_k(h2) == 33 and ky_sub_b(h2) == B_DELETE;
++    assert ky_sub_p(h3) == 3 and ky_sub_k(h3) == 63 and ky_sub_b(h3) == B_DELETE;
++    // (p = 3, k = 63) has me = 3 * 64 + 63 = 255, which used to collide with KY_NONE = 255
++    assert 3 * MAX_KEYS + 63 == 255;
++    assert KY_NONE == 65535;
++    assert kys_click(B_DELETE, true, KY_NONE, 3, 63) == KA_ARM;
++    assert kys_click(B_DELETE, true, 3 * MAX_KEYS + 63, 3, 63) == KA_DELETE;
++}
++
++test slot_labels_and_packed_words_and_scroll_math_cover_sixty_four_keys {
++    var lb : [8]u8 = undefined;
++    var n : usize = key_num_label(0, lb[0..8]);
++    assert same_bytes(lb[0..n], "#1");
++    n = key_num_label(9, lb[0..8]);
++    assert same_bytes(lb[0..n], "#10");
++    n = key_num_label(33, lb[0..8]);
++    assert same_bytes(lb[0..n], "#34");
++    n = key_num_label(63, lb[0..8]);
++    assert same_bytes(lb[0..n], "#64");
++
++    const kw : u64 = keystate_pack(63, 703, KY_NONE, 512);
++    assert keystate_editk(kw) == 63;
++    assert keystate_armk(kw) == 703;
++    assert keystate_last(kw) == KY_NONE;
++    assert keystate_kx(kw) == 512;
++
++    const fw : u64 = keyfleet_pack(45, 704);
++    assert keyfleet_serving(fw) == 45;
++    assert keyfleet_total(fw) == 704;
++    var fb : [16]u8 = undefined;
++    const fn0 : usize = keyfleet_short_text(fw, fb[0..16]);
++    assert same_bytes(fb[0..fn0], "45/704");
++    assert keyfleet_short_text(keyfleet_pack(0, 0), fb[0..16]) == 0;
++
++    var sd : [11]u64 = undefined;
++    var p : usize = 0;
++    while (p < 11) { sd[p] = 0; p = p + 1; }
++    sd[P_NVIDIA] = 0x3FFFFFFFF;
++    assert ky_in_body(90.0, 35.0, 700.0) == false;
++    assert ky_in_body(92.0, 35.0, 700.0);
++    assert ky_in_body(700.0, 35.0, 700.0) == false;
++    const vh : f64 = ky_view_h(35.0, 635.0);
++    assert vh == 544.0;
++    const ch : f64 = ky_panel_content_h(sd[0..11], 512, 80.0);
++    assert ch > vh;
++    const smx : u32 = ky_scroll_max(ch, vh);
++    assert smx > 1000;
++    assert ky_scroll_clamp(0, -50, ch, vh) == 0;
++    assert ky_scroll_clamp(100, 40, ch, vh) == 140;
++    assert ky_scroll_clamp(@as(i64, smx), 200, ch, vh) == smx;
++    assert ky_scroll_clamp(100, 0, 300.0, 544.0) == 0;
++    assert ky_thumb_h(300.0, 544.0) == 0.0;
++    const th : f64 = ky_thumb_h(ch, vh);
++    assert th >= 20.0 and th < vh;
++    assert ky_thumb_y(91.0, 0, ch, vh) == 91.0;
++    assert ky_thumb_y(91.0, smx, ch, vh) > 91.0 + vh - th - 0.01;
++}
+diff --git a/specs/t27os/keys_host.t27 b/specs/t27os/keys_host.t27
+index 4ae053d..1cc545b 100644
+--- a/specs/t27os/keys_host.t27
++++ b/specs/t27os/keys_host.t27
+@@ -2,7 +2,7 @@
+ // T27 OS keys_host: where the key manager (keys.t27) touches the machine through libSystem. Two jobs, no
+ // decisions (the check button, which needs Foundation, is keys_probe.t27):
+ //   - the macOS Keychain, one generic-password item per key (up to MAX_KEYS a provider; account = provider
+-//     name, then "<name>#2" .. "<name>#8") under the service "ai.t27.os": kc_get_n / kc_put_n / kc_del_n.
++//     name, then "<name>#2" .. "<name>#64") under the service "ai.t27.os": kc_get_n / kc_put_n / kc_del_n.
+ //     The Keychain is reached ONLY by running /usr/bin/security (posix_spawn, pipes, poll, waitpid), never
+ //     through SecItem calls. The window is signed ad hoc, so each rebuild is a new code identity and every
+ //     SecItem read of an item asked for the login password again; the items trust /usr/bin/security, which
+@@ -60,7 +60,7 @@ use t27os::pty_sys::sys_close;
+ use t27os::pty_sys::sys_poll;
+ use t27os::pty_sys::sys_kill;
+ use t27os::pty_sys::sys_waitpid;
+-use t27os::pty_client::client_set_key;
++use t27os::pty_client::client_set_key_n;
+ 
+ pub const SIGNAL_PIPE : i32 = 13;
+ pub const SIGNAL_CHLD : i32 = 20;
+@@ -353,7 +353,7 @@ pub fn push_keys(fd: i32) -> u32 {
+             const n : usize = kc_get_n(p, k, key[0..256]);
+             if (n > 0) {
+                 misses = 0;
+-                if (client_set_key(fd, setkey_byte(p, k), key[0..n], reply[0..MAX_FRAME]) > 0) { pushed = pushed + 1; }
++                if (client_set_key_n(fd, p, k, key[0..n], reply[0..MAX_FRAME]) > 0) { pushed = pushed + 1; }
+             } else {
+                 misses = misses + 1;
+             }

@@ -31,6 +31,7 @@ use t27os::profile::PRF_E_UNREADABLE;
 use t27os::profile::PRF_E_SAVE;
 use t27os::profile::PRF_E_CANCELLED;
 use t27os::profile::PRF_AVATAR_PX;
+use t27os::profile::PRF_FILE_MAX;
 use t27os::profile::PRF_DIR_MODE;
 use t27os::profile::PRF_DOC_MAX;
 use t27os::profile::PRF_NICK_MAX_BYTES;
@@ -52,6 +53,12 @@ use t27os::profile::prf_emit;
 use t27os::profile::prf_parse_nick;
 use t27os::profile::prf_parse_avatar;
 use t27os::profile::prf_path;
+use t27os::github_avatar::GHA_API_USER_URL;
+use t27os::github_avatar::gha_json_str;
+use t27os::github_avatar::gha_pick_nick;
+use t27os::github_avatar::gha_avatar_url_ok;
+use t27os::keys::P_GITHUB;
+use t27os::keys_host::kc_get_n;
 use t27os::pty_sys::sys_write;
 use t27os::pty_sys::sys_read;
 use t27os::pty_sys::sys_close;
@@ -223,6 +230,106 @@ pub fn prfh_modal_chosen(response: u64) -> bool {
     return response == PRFH_PANEL_OK;
 }
 
+/// Join `<dir>/<leaf>` into `out` with a trailing 0 byte at out[n]; 0 when empty or out has no room.
+pub fn prfh_subpath(dir: []const u8, leaf: []const u8, out: []u8) -> usize {
+    if (dir.len == 0 or leaf.len == 0) { return 0; }
+    const total : usize = dir.len + 1 + leaf.len;
+    if (total + 1 > out.len) { return 0; }
+    var i : usize = 0;
+    while (i < dir.len) {
+        out[i] = dir[i];
+        i = i + 1;
+    }
+    out[dir.len] = 47;
+    var k : usize = 0;
+    while (k < leaf.len) {
+        out[dir.len + 1 + k] = leaf[k];
+        k = k + 1;
+    }
+    out[total] = 0;
+    return total;
+}
+
+/// Parse up to 39 bytes read from github.txt: strip trailing \r/\n/spaces, reject control/non-ASCII bytes.
+pub fn prfh_parse_login_bytes(got: i64, raw: []const u8, out: []u8) -> usize {
+    if (got <= 0) { return 0; }
+    var n : usize = @as(usize, @intCast(got));
+    if (n > raw.len) { n = raw.len; }
+    while (n > 0 and (raw[n - 1] == 13 or raw[n - 1] == 10 or raw[n - 1] == 32)) {
+        n = n - 1;
+    }
+    if (n == 0 or n > 39 or n > out.len) { return 0; }
+    var i : usize = 0;
+    while (i < n) {
+        if (raw[i] <= 32 or raw[i] >= 127) { return 0; }
+        i = i + 1;
+    }
+    var c : usize = 0;
+    while (c < n) {
+        out[c] = raw[c];
+        c = c + 1;
+    }
+    return n;
+}
+
+/// Build `Bearer <tok>` header value into `out`; 0 when empty, control bytes present, or `out` too small.
+pub fn prfh_bearer_value(tok: []const u8, out: []u8) -> usize {
+    if (tok.len == 0 or 7 + tok.len > out.len) { return 0; }
+    var i : usize = 0;
+    while (i < tok.len) {
+        if (tok[i] <= 32 or tok[i] >= 127) { return 0; }
+        i = i + 1;
+    }
+    const pfx : []const u8 = "Bearer ";
+    var p : usize = 0;
+    while (p < 7) {
+        out[p] = pfx[p];
+        p = p + 1;
+    }
+    var k : usize = 0;
+    while (k < tok.len) {
+        out[7 + k] = tok[k];
+        k = k + 1;
+    }
+    return 7 + tok.len;
+}
+
+/// Read an 8-byte little-endian pointer/integer from `b`.
+pub fn prfh_u64_le(b: []const u8) -> u64 {
+    if (b.len < 8) { return 0; }
+    var x : u64 = 0;
+    var k : usize = 8;
+    while (k > 0) {
+        k = k - 1;
+        x = x * 256 + @as(u64, b[k]);
+    }
+    return x;
+}
+
+/// Choose synced nickname: prefer GitHub `gha_pick_nick(name, login)` when valid under `prf_nick_check`,
+/// else keep `cur_nick` only when `gha_pick_nick` produced 0 (or failed check).
+pub fn prfh_choose_gh_nick(cur_nick: []const u8, name: []const u8, login: []const u8, nick_out: []u8) -> usize {
+    var cand : [PRF_NICK_MAX_BYTES]u8 = undefined;
+    const cn : usize = gha_pick_nick(name, login, cand[0..PRF_NICK_MAX_BYTES]);
+    if (cn > 0 and cn <= nick_out.len and prf_nick_check(cand[0..cn]) == PRF_OK) {
+        var i : usize = 0;
+        while (i < cn) {
+            nick_out[i] = cand[i];
+            i = i + 1;
+        }
+        return cn;
+    }
+    if (cur_nick.len > 0 and cur_nick.len <= nick_out.len) {
+        var k : usize = 0;
+        while (k < cur_nick.len) {
+            nick_out[k] = cur_nick[k];
+            k = k + 1;
+        }
+        return cur_nick.len;
+    }
+    return 0;
+}
+
 // ---------------------------------------------------------------- 3. host primitives (libSystem, Foundation, ImageIO)
 
 fn sys_fsync(fd: i32) -> i32 { return @extern("fsync"); }
@@ -237,6 +344,10 @@ fn class_of(name: u64) -> u64 { return @extern("NSClassFromString"); }
 fn selector_of(name: u64) -> u64 { return @extern("NSSelectorFromString"); }
 fn send0(o: u64, s: u64) -> u64 { return @extern("objc_msgSend"); }
 fn send1(o: u64, s: u64, a: u64) -> u64 { return @extern("objc_msgSend"); }
+fn prfh_send2(o: u64, s: u64, a: u64, b: u64) -> u64 { return @extern("objc_msgSend"); }
+fn prfh_send3(o: u64, s: u64, a: u64, b: u64, c: u64) -> u64 { return @extern("objc_msgSend"); }
+fn prfh_send_f64(o: u64, s: u64, t: f64) -> u64 { return @extern("objc_msgSend"); }
+fn prfh_send_write_file(o: u64, s: u64, path: u64, atom: bool) -> bool { return @extern("objc_msgSend"); }
 fn send_flag(o: u64, s: u64, a: bool) -> u64 { return @extern("objc_msgSend"); }
 fn send_dict4(o: u64, s: u64, vals: [4]u64, keys: [4]u64, n: u64) -> u64 { return @extern("objc_msgSend"); }
 fn send_text(o: u64, s: u64, buf: []u8, max: u64, enc: u64) -> bool { return @extern("objc_msgSend"); }
@@ -283,6 +394,22 @@ fn file_url(path: []const u8, n: usize) -> u64 {
     const u : u64 = send1(named_class("NSURL"), named_sel("fileURLWithPath:"), t);
     cf_drop(t);
     return u;
+}
+
+fn prfh_wipe(b: []u8) -> void {
+    var i : usize = 0;
+    while (i < b.len) {
+        b[i] = 0;
+        i = i + 1;
+    }
+}
+
+fn prfh_add_header(req: u64, name: []const u8, val: []const u8) -> void {
+    const n : u64 = text_of(name);
+    const v : u64 = text_of(val);
+    prfh_send2(req, named_sel("setValue:forHTTPHeaderField:"), v, n);
+    cf_drop(n);
+    cf_drop(v);
 }
 
 // ---------------------------------------------------------------- 4. files
@@ -582,22 +709,14 @@ fn prfh_encode_png(img: u64, path: []const u8, n: usize) -> bool {
     return ok;
 }
 
-/// CHOOSE PICTURE: open the panel, check the real file against the limits, make the square PNG and put it in place.
-/// `nick` is the nickname the profile already keeps (empty = not set) and `had` whether a picture is set now.
-/// PRF_OK when the new picture is in place; PRF_E_CANCELLED (no line, nothing shown) when the panel was cancelled;
-/// otherwise the code of the failure (prf_picture_check, PRF_E_UNREADABLE, PRF_E_SAVE). On any failure the previous
-/// picture and nickname stay. The caller takes the picture flag from prf_has_after_pick(had, code).
-pub fn prfh_pick(nick: []const u8, had: bool) -> u32 {
-    var chosen : [PRFH_PATH_CAP]u8 = undefined;
-    const cn : usize = prfh_panel(chosen[0..PRFH_PATH_CAP]);
-    if (prfh_panel_cancelled(cn)) { return PRF_E_CANCELLED; }
+fn prfh_install_picture(chosen: []const u8, cn: usize, nick: []const u8, had: bool) -> u32 {
     var uti : [PRFH_UTI_CAP]u8 = undefined;
     var f : [3]u32 = undefined;
-    const un : usize = prfh_facts(chosen[0..cn], cn, uti[0..PRFH_UTI_CAP], f[0..3]);
+    const un : usize = prfh_facts(chosen, cn, uti[0..PRFH_UTI_CAP], f[0..3]);
     const code : u32 = prfh_facts_code(false, un > 0, uti[0..un], @as(u64, f[0]), @as(u64, f[1]), @as(u64, f[2]));
     if (code != PRF_OK) { return code; }
     if (prfh_ensure_dir() == false) { return prfh_stage_code(PRFH_X_COMMIT); }
-    const img : u64 = prfh_square(chosen[0..cn], cn, @as(u64, f[1]), @as(u64, f[2]));
+    const img : u64 = prfh_square(chosen, cn, @as(u64, f[1]), @as(u64, f[2]));
     if (img == 0) { return prfh_stage_code(PRFH_X_DECODE); }
     var part : [PRFH_PATH_CAP]u8 = undefined;
     var target : [PRFH_PATH_CAP]u8 = undefined;
@@ -624,6 +743,195 @@ pub fn prfh_pick(nick: []const u8, had: bool) -> u32 {
         return prfh_stage_code(PRFH_X_COMMIT);
     }
     return PRF_OK;
+}
+
+/// CHOOSE PICTURE: open the panel, check the real file against the limits, make the square PNG and put it in place.
+/// `nick` is the nickname the profile already keeps (empty = not set) and `had` whether a picture is set now.
+/// PRF_OK when the new picture is in place; PRF_E_CANCELLED (no line, nothing shown) when the panel was cancelled;
+/// otherwise the code of the failure (prf_picture_check, PRF_E_UNREADABLE, PRF_E_SAVE). On any failure the previous
+/// picture and nickname stay. The caller takes the picture flag from prf_has_after_pick(had, code).
+pub fn prfh_pick(nick: []const u8, had: bool) -> u32 {
+    var chosen : [PRFH_PATH_CAP]u8 = undefined;
+    const cn : usize = prfh_panel(chosen[0..PRFH_PATH_CAP]);
+    if (prfh_panel_cancelled(cn)) { return PRF_E_CANCELLED; }
+    return prfh_install_picture(chosen[0..cn], cn, nick, had);
+}
+
+/// Read <dir>/github.txt (up to 39 bytes), strip trailing \r/\n/spaces, copy into `out`, and return 0..39.
+pub fn prfh_read_github_login(out: []u8) -> usize {
+    var dir : [PRFH_PATH_CAP]u8 = undefined;
+    const dn : usize = prfh_path_of(PRF_F_DIR, dir[0..PRFH_PATH_CAP]);
+    if (dn == 0) { return 0; }
+    var p : [PRFH_PATH_CAP]u8 = undefined;
+    if (prfh_subpath(dir[0..dn], "github.txt", p[0..PRFH_PATH_CAP]) == 0) { return 0; }
+    const fd : i32 = sys_open_ro(p[0..PRFH_PATH_CAP], 0);
+    if (fd < 0) { return 0; }
+    var raw : [39]u8 = undefined;
+    const r : i64 = sys_read(fd, raw[0..39], 39);
+    sys_close(fd);
+    return prfh_parse_login_bytes(r, raw[0..39], out);
+}
+
+/// Sync GitHub profile (`GET https://api.github.com/user` using Keychain P_GITHUB slot 0): writes `<dir>/github.txt`,
+/// updates nickname and downloads/installs `avatar_url` through `prfh_install_picture` without large stack buffers.
+pub fn prfh_sync_github(cur_nick: []const u8, had: bool, login_out: []u8, nick_out: []u8, lens_out: []usize) -> u32 {
+    var init_nl : usize = cur_nick.len;
+    if (init_nl > nick_out.len) { init_nl = nick_out.len; }
+    var ci : usize = 0;
+    while (ci < init_nl) {
+        nick_out[ci] = cur_nick[ci];
+        ci = ci + 1;
+    }
+    lens_out[0] = 0;
+    lens_out[1] = init_nl;
+    if (had) { lens_out[2] = 1; } else { lens_out[2] = 0; }
+
+    var tok : [256]u8 = undefined;
+    prfh_wipe(tok[0..256]);
+    const tn : usize = kc_get_n(P_GITHUB, 0, tok[0..256]);
+    if (tn == 0) {
+        prfh_wipe(tok[0..256]);
+        return PRF_E_CANCELLED;
+    }
+
+    var auth : [300]u8 = undefined;
+    prfh_wipe(auth[0..300]);
+    const alen : usize = prfh_bearer_value(tok[0..tn], auth[0..300]);
+    prfh_wipe(tok[0..256]);
+    if (alen == 0) {
+        prfh_wipe(auth[0..300]);
+        return PRF_E_UNREADABLE;
+    }
+
+    const api_cf : u64 = text_of(GHA_API_USER_URL);
+    if (api_cf == 0) {
+        prfh_wipe(auth[0..300]);
+        return PRF_E_UNREADABLE;
+    }
+    const api_url : u64 = send1(named_class("NSURL"), named_sel("URLWithString:"), api_cf);
+    cf_drop(api_cf);
+    if (api_url == 0) {
+        prfh_wipe(auth[0..300]);
+        return PRF_E_UNREADABLE;
+    }
+    const req : u64 = send1(named_class("NSMutableURLRequest"), named_sel("requestWithURL:"), api_url);
+    if (req == 0) {
+        prfh_wipe(auth[0..300]);
+        return PRF_E_UNREADABLE;
+    }
+    prfh_send_f64(req, named_sel("setTimeoutInterval:"), 6.0);
+    prfh_add_header(req, "Authorization", auth[0..alen]);
+    prfh_wipe(auth[0..300]);
+    prfh_add_header(req, "Accept", "application/vnd.github+json");
+    prfh_add_header(req, "User-Agent", "t27os");
+
+    var resp : [8]u8 = undefined;
+    var err : [8]u8 = undefined;
+    prfh_wipe(resp[0..8]);
+    prfh_wipe(err[0..8]);
+    const data : u64 = prfh_send3(
+        named_class("NSURLConnection"),
+        named_sel("sendSynchronousRequest:returningResponse:error:"),
+        req,
+        sys_addr(resp[0..8], resp[0..8], 0),
+        sys_addr(err[0..8], err[0..8], 0)
+    );
+    const r : u64 = prfh_u64_le(resp[0..8]);
+    if (data == 0 or r == 0) { return PRF_E_UNREADABLE; }
+    if (send0(r, named_sel("statusCode")) != 200) { return PRF_E_UNREADABLE; }
+    const dlen : u64 = send0(data, named_sel("length"));
+    if (dlen == 0 or dlen > 8192) { return PRF_E_UNREADABLE; }
+    const bptr : u64 = send0(data, named_sel("bytes"));
+    if (bptr == 0) { return PRF_E_UNREADABLE; }
+    var jbuf : [8192]u8 = undefined;
+    sys_peek(jbuf[0..8192], bptr, dlen);
+    const jlen : usize = @as(usize, @intCast(dlen));
+
+    var login_buf : [64]u8 = undefined;
+    var name_buf : [256]u8 = undefined;
+    var url_buf : [300]u8 = undefined;
+    const login_len : usize = gha_json_str(jbuf[0..jlen], "login", login_buf[0..64]);
+    if (login_len == 0 or login_len > 39 or login_len > login_out.len) { return PRF_E_UNREADABLE; }
+    const name_len : usize = gha_json_str(jbuf[0..jlen], "name", name_buf[0..256]);
+    const url_len : usize = gha_json_str(jbuf[0..jlen], "avatar_url", url_buf[0..300]);
+
+    if (prfh_ensure_dir() == false) { return PRF_E_SAVE; }
+    var dir : [PRFH_PATH_CAP]u8 = undefined;
+    const dn : usize = prfh_path_of(PRF_F_DIR, dir[0..PRFH_PATH_CAP]);
+    if (dn == 0) { return PRF_E_SAVE; }
+    var gh_part : [PRFH_PATH_CAP]u8 = undefined;
+    var gh_target : [PRFH_PATH_CAP]u8 = undefined;
+    if (prfh_subpath(dir[0..dn], "github.txt.part", gh_part[0..PRFH_PATH_CAP]) == 0) { return PRF_E_SAVE; }
+    if (prfh_subpath(dir[0..dn], "github.txt", gh_target[0..PRFH_PATH_CAP]) == 0) { return PRF_E_SAVE; }
+    if (prfh_atomic_write(gh_part[0..PRFH_PATH_CAP], gh_target[0..PRFH_PATH_CAP], login_buf[0..login_len]) == false) {
+        return PRF_E_SAVE;
+    }
+    var li : usize = 0;
+    while (li < login_len) {
+        login_out[li] = login_buf[li];
+        li = li + 1;
+    }
+    lens_out[0] = login_len;
+
+    const nick_len : usize = prfh_choose_gh_nick(cur_nick, name_buf[0..name_len], login_buf[0..login_len], nick_out);
+    lens_out[1] = nick_len;
+
+    if (url_len > 0 and gha_avatar_url_ok(url_buf[0..url_len])) {
+        const av_cf : u64 = cf_make(0, url_buf[0..url_len], url_len, PRFH_UTF8, false);
+        if (av_cf != 0) {
+            const av_url : u64 = send1(named_class("NSURL"), named_sel("URLWithString:"), av_cf);
+            cf_drop(av_cf);
+            if (av_url != 0) {
+                const av_req : u64 = send1(named_class("NSMutableURLRequest"), named_sel("requestWithURL:"), av_url);
+                if (av_req != 0) {
+                    prfh_send_f64(av_req, named_sel("setTimeoutInterval:"), 8.0);
+                    prfh_add_header(av_req, "User-Agent", "t27os");
+                    var av_resp : [8]u8 = undefined;
+                    var av_err : [8]u8 = undefined;
+                    prfh_wipe(av_resp[0..8]);
+                    prfh_wipe(av_err[0..8]);
+                    const img_data : u64 = prfh_send3(
+                        named_class("NSURLConnection"),
+                        named_sel("sendSynchronousRequest:returningResponse:error:"),
+                        av_req,
+                        sys_addr(av_resp[0..8], av_resp[0..8], 0),
+                        sys_addr(av_err[0..8], av_err[0..8], 0)
+                    );
+                    const av_r : u64 = prfh_u64_le(av_resp[0..8]);
+                    if (img_data != 0 and av_r != 0 and send0(av_r, named_sel("statusCode")) == 200) {
+                        const img_len : u64 = send0(img_data, named_sel("length"));
+                        if (img_len > 0 and img_len <= PRF_FILE_MAX) {
+                            var dl_path : [PRFH_PATH_CAP]u8 = undefined;
+                            const dln : usize = prfh_subpath(dir[0..dn], "avatar.dl.part", dl_path[0..PRFH_PATH_CAP]);
+                            if (dln > 0) {
+                                const dl_cf : u64 = cf_make(0, dl_path[0..dln], dln, PRFH_UTF8, false);
+                                if (dl_cf != 0) {
+                                    const wrote_dl : bool = prfh_send_write_file(img_data, named_sel("writeToFile:atomically:"), dl_cf, false);
+                                    cf_drop(dl_cf);
+                                    if (wrote_dl) {
+                                        const pic_code : u32 = prfh_install_picture(dl_path[0..dln], dln, nick_out[0..nick_len], had);
+                                        sys_unlink(dl_path[0..PRFH_PATH_CAP]);
+                                        if (pic_code == PRF_OK) {
+                                            if (prfh_write_profile(nick_out[0..nick_len], true) == false) {
+                                                return PRF_E_SAVE;
+                                            }
+                                            lens_out[2] = 1;
+                                            return PRF_OK;
+                                        }
+                                    } else {
+                                        sys_unlink(dl_path[0..PRFH_PATH_CAP]);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (prfh_write_profile(nick_out[0..nick_len], had)) { return PRF_OK; }
+    return PRF_E_SAVE;
 }
 
 // ---------------------------------------------------------------- tests (pure fns only; the host calls above are not run)
@@ -924,3 +1232,50 @@ invariant prfh_the_buffers_hold_what_the_profile_spec_writes {
     assert PRFH_PATH_CAP >= 512 + 1 + 40;
     assert PRF_DOC_MAX >= PRF_NICK_MAX_BYTES + 32;
 }
+
+test prfh_github_sync_pure_helpers_paths_login_bearer_and_nick {
+    var p : [64]u8 = undefined;
+    const pn : usize = prfh_subpath("/Users/d/.t27os/profile", "github.txt", p[0..64]);
+    assert pn == 34 and p[pn] == 0 and p[23] == 47 and p[24] == 103;
+    assert prfh_subpath("", "github.txt", p[0..64]) == 0;
+    assert prfh_subpath("/Users/d/.t27os/profile", "github.txt", p[0..20]) == 0;
+
+    var raw_ok : [16]u8 = undefined;
+    const rn : usize = prfh_t_copy(raw_ok[0..16], "octocat");
+    raw_ok[rn] = 13;
+    raw_ok[rn + 1] = 10;
+    raw_ok[rn + 2] = 32;
+    raw_ok[rn + 3] = 32;
+    var lg : [40]u8 = undefined;
+    const ln : usize = prfh_parse_login_bytes(11, raw_ok[0..16], lg[0..40]);
+    assert ln == 7 and lg[0] == 111 and lg[6] == 116;
+    assert prfh_parse_login_bytes(0, raw_ok[0..16], lg[0..40]) == 0;
+    assert prfh_parse_login_bytes(-1, raw_ok[0..16], lg[0..40]) == 0;
+    assert prfh_parse_login_bytes(8, "bad name", lg[0..40]) == 0;
+
+    var auth : [32]u8 = undefined;
+    const an : usize = prfh_bearer_value("sample_val", auth[0..32]);
+    assert an == 17 and auth[0] == 66 and auth[6] == 32 and auth[7] == 115;
+    assert prfh_bearer_value("", auth[0..32]) == 0;
+    assert prfh_bearer_value("bad\nval", auth[0..32]) == 0;
+    assert prfh_bearer_value("sample_val", auth[0..10]) == 0;
+
+    var le : [8]u8 = undefined;
+    le[0] = 5;
+    le[1] = 1;
+    le[2] = 0;
+    le[3] = 0;
+    le[4] = 0;
+    le[5] = 0;
+    le[6] = 0;
+    le[7] = 0;
+    assert prfh_u64_le(le[0..8]) == 261;
+
+    var nk : [PRF_NICK_MAX_BYTES]u8 = undefined;
+    const n1 : usize = prfh_choose_gh_nick("oldnick", "  Mona Lisa  ", "octocat", nk[0..PRF_NICK_MAX_BYTES]);
+    assert n1 == 9 and nk[0] == 77 and nk[5] == 76;
+    const n2 : usize = prfh_choose_gh_nick("kept", "", "", nk[0..PRF_NICK_MAX_BYTES]);
+    assert n2 == 4 and nk[0] == 107 and nk[3] == 116;
+    assert prfh_choose_gh_nick("", "", "", nk[0..PRF_NICK_MAX_BYTES]) == 0;
+}
+

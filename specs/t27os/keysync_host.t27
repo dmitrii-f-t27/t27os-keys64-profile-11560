@@ -23,6 +23,7 @@
 module T27osKeysyncHost;
 
 use t27os::keys::KEYCHAIN_SERVICE;
+use t27os::keys::P_GITHUB;
 use t27os::keys::SEC_OP_READ;
 use t27os::keys::SEC_OP_WRITE;
 use t27os::keys::SEC_OP_DELETE;
@@ -32,6 +33,7 @@ use t27os::keys::sec_argv;
 use t27os::keys::sec_add_line;
 use t27os::keys::sec_key_from_output;
 use t27os::keys_host::sec_run;
+use t27os::keys_host::kc_has;
 use t27os::pty_proto::get_u64;
 use t27os::pty_sys::sys_peek;
 use t27os::keysync::unhex;
@@ -359,15 +361,14 @@ pub fn ks_device_sign(msg: []const u8, out: []u8) -> usize {
 }
 
 /// Fill the Devices view of the KEYS panel (keysync.t27 kd_view_*): the sync status line, then this device's row.
-/// Until the sign-in of share.t27 is wired into the window TRI CLAW counts as not connected, so the status line says to sign in; no
-/// registry is read yet, so no other device is listed and no Approve / Reject button is offered. No key is read: only
-/// the public halves, for the fingerprint.
+/// Signed-in status comes from whether a GitHub token is stored in the Keychain (kc_has(P_GITHUB)); no
+/// registry is read yet, so no other device is listed and no Approve / Reject button is offered.
 pub fn ks_view_fill(view: []u8) -> void {
     kd_view_clear(view);
     var fp : [10]u8 = undefined;
     const have : bool = ks_device_fp(fp[0..10]);
     var w : [40]u8 = undefined;
-    const wn : usize = sync_word(sync_status(false, have, false, DS_PENDING, 0, 0), w[0..40]);
+    const wn : usize = sync_word(sync_status(kc_has(P_GITHUB), have, false, DS_PENDING, 0, 0), w[0..40]);
     kd_view_set(view, 0, 0, w[0..wn]);
     var r : [64]u8 = undefined;
     const rn : usize = kd_local_row(have, fp[0..10], r[0..64]);

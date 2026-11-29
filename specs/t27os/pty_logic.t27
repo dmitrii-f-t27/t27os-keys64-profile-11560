@@ -103,6 +103,7 @@ use t27os::keys::agent_uses;
 use t27os::keys::spawn_mask;
 use t27os::keys::P_ZAI;
 use t27os::keys::P_NVIDIA;
+use t27os::keys::P_DEEPSEEK;
 use t27os::keys::PR_NVIDIA;
 use t27os::keys::P_ANTHROPIC;
 use t27os::keys::P_OPENROUTER;
@@ -185,39 +186,37 @@ pub const PF_PLAN : usize = 13;
 pub const RESUME_GRACE_MS : u64 = 8000;
 pub const HOOK_STALE_MS : u64 = 30000;
 
-pub const G_LISTEN : usize = 224;
-pub const G_HLEN : usize = 225;
-pub const G_BINLEN : usize = 226;
-pub const G_CFD : usize = 232;
-pub const G_CLEN : usize = 240;
+pub const G_LISTEN : usize = 448;
+pub const G_HLEN : usize = 449;
+pub const G_BINLEN : usize = 450;
+pub const G_CFD : usize = 464;
+pub const G_CLEN : usize = 472;
 /// Each pane's last RESIZE, two panes per word (pty_proto ws_pack); 16 words cover MAX_PANES.
-pub const G_WINSZ : usize = 248;
-/// The table grew from 256 to 512 words for the key rotation (gHashTag/t27#11241): per key slot of every
-/// provider (PROVIDER_COUNT * MAX_KEYS = 72) when it was last used (ms) and until when it rests (s, KEY_NEVER
-/// for a slot that holds no key), then PK words per pane: the key numbers the pane holds, its profile, its bad
-/// provider mask, its failover count, the key to skip at the next launch, the time until which its screen
-/// is not read (after a give-up) and its restore state (W_*). Key slot (p, k) is word p * MAX_KEYS + k.
+pub const G_WINSZ : usize = 480;
+/// The table holds 32 * PF (0..448) for pane slots, server globals and connection words up to 496, per key slot of
+/// every provider (PROVIDER_COUNT * MAX_KEYS = 704) when it was last used (ms) and until when it rests (s, KEY_NEVER
+/// for a slot that holds no key), then PK words per pane (32 * 8 = 256 words at 1904..2160): the key numbers the pane
+/// holds, its profile, its bad provider mask, its failover count, the key to skip at the next launch, the time until
+/// which its screen is not read (after a give-up) and its restore state (W_*). Key slot (p, k) is word p * MAX_KEYS + k.
 /// G_START is the millisecond the server started at (a restored pane waits for keys from then on).
-pub const G_START : usize = 227;
-/// The millisecond the server last read the Keychain itself (pty_server load_keys); 0 = never. Word 228 was
-/// free: G_START is 227 and the connection tables begin at G_CFD.
-pub const G_KLOAD : usize = 228;
-/// The model step of every pane (keys.t27 MODEL_STEPS, tier_model_step), one nibble per pane, pane i at
-/// 16^i: 0 = the default model of the pane's profile, 1 = the second model of its tier (gHashTag/t27#11284).
-/// Word 229 was free; the connection tables begin at G_CFD.
-pub const G_MSTEP : usize = 229;
-/// The agent cell + 1 of every pane (0 = unset = Claude Code), one nibble per pane, pane i at 16^i: plan_pane_keys
-/// writes it, so a failover (which is given no agent) walks the chain of the right agent (keys.t27 agent_stored).
-/// Word 230 was free; the connection tables begin at G_CFD.
-pub const G_AGENTS : usize = 230;
-pub const G_KLAST : usize = 256;
-pub const G_KREST : usize = 344;
-pub const G_PANEK : usize = 432;
-/// The table grew from 72 to 80 key slots when the nvidia provider made PROVIDER_COUNT 10,
-/// and from 80 to 88 when the deepseek provider made PROVIDER_COUNT 11
-/// (11 * MAX_KEYS = 88; the previous table silently dropped the last provider's keys).
-pub const KEY_SLOTS : usize = 88;
-pub const PK : usize = 7;
+pub const G_START : usize = 451;
+/// The millisecond the server last read the Keychain itself (pty_server load_keys); 0 = never.
+pub const G_KLOAD : usize = 452;
+/// The model step of every pane (keys.t27 MODEL_STEPS, tier_model_step), one nibble per pane, split across low (0..15)
+/// and high (16..31) words so 16^n never overflows u64: 0 = the default model of the pane's profile, 1 = the second
+/// model of its tier (gHashTag/t27#11284).
+pub const G_MSTEP : usize = 453;
+pub const G_MSTEP2 : usize = 454;
+/// The agent cell + 1 of every pane (0 = unset = Claude Code), one nibble per pane, split across low (0..15) and
+/// high (16..31) words: plan_pane_keys writes it, so a failover walks the chain of the right agent (keys.t27 agent_stored).
+pub const G_AGENTS : usize = 455;
+pub const G_AGENTS2 : usize = 456;
+pub const G_KLAST : usize = 496;
+pub const G_KREST : usize = 1200;
+pub const G_PANEK : usize = 1904;
+/// The table holds 64 key slots per provider across 11 providers (11 * MAX_KEYS = 704).
+pub const KEY_SLOTS : usize = 704;
+pub const PK : usize = 8;
 pub const PK_KEYS : usize = 0;
 pub const PK_PROF : usize = 1;
 pub const PK_BAD : usize = 2;
@@ -225,6 +224,7 @@ pub const PK_DONE : usize = 3;
 pub const PK_SKIP : usize = 4;
 pub const PK_STOP : usize = 5;
 pub const PK_WAIT : usize = 6;
+pub const PK_KEYS2 : usize = 7;
 /// PK_PROF of a pane that has not chosen a profile yet.
 pub const PK_UNSET : u64 = 254;
 /// PK_WAIT: 0 nothing; 1 + plan a restored pane waiting for a key of its provider (its launch is deferred);
@@ -248,56 +248,51 @@ pub const GIVEUP_QUIET_MS : u64 = 60000;
 /// The stage-2 router's state sits above the pane table (issue 12797): the listen fd of the
 /// 127.0.0.1:47127 accept loop (fd+1 stored, 0 = not open), its faults in a row and backoff
 /// left (router_actor.t27 tick_decision), then the mailbox: RT_CONNS connection fds (fd+1,
-/// 0 = free) at G_RCFD and their read lengths at G_RCLEN. Word 547 is spare. The block first sat
-/// at 512..531, inside the pane table once KEY_SLOTS grew to 88 (G_PANEK 432, 16 * PK ends at 544):
-/// pane 11's PK_DONE was G_RTL and panes 12..15 shared words with the mailbox.
-pub const G_RTL : usize = 544;
-pub const G_RFAULTS : usize = 545;
-pub const G_RBACKOFF : usize = 546;
-pub const G_RCFD : usize = 548;
-pub const G_RCLEN : usize = 556;
+/// 0 = free) at G_RCFD and their read lengths at G_RCLEN. Word 2163 is spare.
+pub const G_RTL : usize = 2160;
+pub const G_RFAULTS : usize = 2161;
+pub const G_RBACKOFF : usize = 2162;
+pub const G_RCFD : usize = 2164;
+pub const G_RCLEN : usize = 2172;
 /// The mailbox bound: the words at G_RCFD and at G_RCLEN (pty_server pins it to router_actor CONN_MAILBOX).
 pub const RT_CONNS : usize = 8;
-/// The table grew from 512 to 544 words for the router state (issue 12797), then to 564 when the
-/// router block moved above the pane table; nothing else moved.
-pub const ST_SIZE : usize = 564;
+/// The table holds 1904..2160 for the 32-pane table (PK = 8) and 2160..2180 for the router block.
+pub const ST_SIZE : usize = 2180;
 pub const MAX_CONNS : usize = 8;
 
 pub const SID_CAP : usize = 64;
 pub const CWD_CAP : usize = 256;
 pub const IN_CAP : usize = 8200;
 pub const O_SID : usize = 0;
-pub const O_CWD : usize = 1024;
-pub const O_IN : usize = 5120;
-pub const O_TMP1 : usize = 70720;
-pub const O_TMP2 : usize = 78912;
-pub const O_OUT : usize = 87104;
-pub const O_HOME : usize = 91304;
-pub const O_POLL : usize = 91560;
-pub const O_MISC : usize = 92072;
-pub const O_BIN : usize = 92400;
+pub const O_CWD : usize = 2048;
+pub const O_IN : usize = 10240;
+pub const O_TMP1 : usize = 75840;
+pub const O_TMP2 : usize = 84032;
+pub const O_OUT : usize = 92224;
+pub const O_HOME : usize = 96424;
+pub const O_POLL : usize = 96680;
+pub const O_MISC : usize = 97192;
+pub const O_BIN : usize = 98216;
 /// Each pane's model (session_store model_ok): a length byte, then up to MODEL_CAP - 1 bytes.
 pub const MODEL_CAP : usize = 64;
-pub const O_MODEL : usize = 97280;
-pub const O_RING : usize = 98304;
+pub const O_MODEL : usize = 103104;
+pub const O_RING : usize = 106496;
 /// The key table: KEY_SLOTS slots of KEY_CAP bytes (a length byte, the key, a NUL), slot (p, k) at
 /// O_KEYS + (p * MAX_KEYS + k) * KEY_CAP (key_slot). Then each pane's unfinished screen line (a length byte
 /// and up to CARRY_CAP bytes, CARRY_SLOT apart) and the scratch where a chunk's plain text is built.
-pub const O_KEYS : usize = 1146880;
+pub const O_KEYS : usize = 2203648;
 pub const KEY_CAP : usize = 256;
-/// The carry region moved after the key table grew to PROVIDER_COUNT = 11 rows (the deepseek
-/// provider, ring-01): 11 * 8 * 256 = 22528 bytes end at 1169408, so the regions below follow.
-pub const O_CARRY : usize = 1169408;
+/// The carry region follows the 704-slot key table: 2203648 + 704 * 256 = 2383872.
+pub const O_CARRY : usize = 2383872;
 pub const CARRY_CAP : usize = 128;
 pub const CARRY_SLOT : usize = 132;
-pub const O_SCAN : usize = 1171520;
+pub const O_SCAN : usize = 2388096;
 pub const SCAN_CAP : usize = 4232;
 /// The router's per-connection read buffers (issue 12797): RT_CONNS buffers of RT_CAP bytes,
-/// connection c at O_RTRD + c * RT_CAP. The region sits after O_SCAN; MEM_SIZE grew and
-/// nothing existing moved.
-pub const O_RTRD : usize = 1175752;
+/// connection c at O_RTRD + c * RT_CAP. The region sits after O_SCAN.
+pub const O_RTRD : usize = 2392328;
 pub const RT_CAP : usize = 2048;
-pub const MEM_SIZE : usize = 1192136;
+pub const MEM_SIZE : usize = 2408712;
 pub const TICK_MS : i32 = 500;
 pub const SIGHUP_RING : u64 = 65536;
 
@@ -586,6 +581,16 @@ fn pow16(n: u32) -> u64 {
     return m;
 }
 
+fn pl_pow256(n: u32) -> u64 {
+    var m : u64 = 1;
+    var j : u32 = 0;
+    while (j < n) {
+        m = m * 256;
+        j = j + 1;
+    }
+    return m;
+}
+
 /// The offset in the arena of key slot (p, k): a length byte, the key, a NUL (OP_SETKEY fills it).
 pub fn key_slot(p: u32, k: u32) -> usize {
     return O_KEYS + key_index(p, k) * KEY_CAP;
@@ -593,12 +598,25 @@ pub fn key_slot(p: u32, k: u32) -> usize {
 
 /// The model step of pane i (0 = the default model of its profile).
 pub fn pane_mstep_get(st: []const u64, i: usize) -> u32 {
-    return @as(u32, @intCast(st[G_MSTEP] / pow16(@as(u32, @intCast(i))) % 16));
+    if (i < 16) {
+        return @as(u32, @intCast(st[G_MSTEP] / pow16(@as(u32, @intCast(i))) % 16));
+    }
+    if (i < 32) {
+        return @as(u32, @intCast(st[G_MSTEP2] / pow16(@as(u32, @intCast(i - 16))) % 16));
+    }
+    return 0;
 }
 
 pub fn pane_mstep_set(st: []u64, i: usize, v: u32) -> void {
-    const m : u64 = pow16(@as(u32, @intCast(i)));
-    st[G_MSTEP] = st[G_MSTEP] - @as(u64, pane_mstep_get(st, i)) * m + @as(u64, v) * m;
+    if (i < 16) {
+        const m : u64 = pow16(@as(u32, @intCast(i)));
+        st[G_MSTEP] = st[G_MSTEP] - @as(u64, pane_mstep_get(st, i)) * m + @as(u64, v) * m;
+        return;
+    }
+    if (i < 32) {
+        const m2 : u64 = pow16(@as(u32, @intCast(i - 16)));
+        st[G_MSTEP2] = st[G_MSTEP2] - @as(u64, pane_mstep_get(st, i)) * m2 + @as(u64, v) * m2;
+    }
 }
 
 /// A pane that has chosen nothing: no keys, no profile, no failures, nothing to skip, nothing waiting, and the
@@ -613,10 +631,15 @@ pub fn pane_keys_reset(st: []u64, i: usize) -> void {
     st[pk + PK_SKIP] = 0;
     st[pk + PK_STOP] = 0;
     st[pk + PK_WAIT] = W_NONE;
+    st[pk + PK_KEYS2] = 0;
 }
 
 /// The empty table: every slot rests until KEY_NEVER (holds no key), every pane is reset.
 pub fn keys_init(st: []u64) -> void {
+    st[G_MSTEP] = 0;
+    st[G_MSTEP2] = 0;
+    st[G_AGENTS] = 0;
+    st[G_AGENTS2] = 0;
     var s : usize = 0;
     while (s < KEY_SLOTS) {
         st[G_KLAST + s] = 0;
@@ -624,7 +647,7 @@ pub fn keys_init(st: []u64) -> void {
         s = s + 1;
     }
     var i : usize = 0;
-    while (i < 16) {
+    while (i < @as(usize, MAX_PANES)) {
         pane_keys_reset(st, i);
         i = i + 1;
     }
@@ -673,13 +696,15 @@ pub fn key_put(st: []u64, p: u32, k: u32, present: bool, same: bool) -> void {
 /// The key of provider p a new pane takes (MAX_KEYS when it holds none); `skip` is a key not to take.
 pub fn key_pick(st: []const u64, p: u32, skip: u32, now_ms: u64) -> u32 {
     const at : usize = key_index(p, 0);
-    return rotate_pick_soft(MAX_KEYS, skip, st[G_KLAST + at .. G_KLAST + at + 8], st[G_KREST + at .. G_KREST + at + 8], now_ms / 1000);
+    const lim : usize = @as(usize, MAX_KEYS);
+    return rotate_pick_soft(MAX_KEYS, skip, st[G_KLAST + at .. G_KLAST + at + lim], st[G_KREST + at .. G_KREST + at + lim], now_ms / 1000);
 }
 
 /// A key of provider p that is usable right now and is not `skip` (MAX_KEYS when none): the test for a swap.
 pub fn key_pick_free(st: []const u64, p: u32, skip: u32, now_ms: u64) -> u32 {
     const at : usize = key_index(p, 0);
-    return rotate_pick_except(MAX_KEYS, skip, st[G_KLAST + at .. G_KLAST + at + 8], st[G_KREST + at .. G_KREST + at + 8], now_ms / 1000);
+    const lim : usize = @as(usize, MAX_KEYS);
+    return rotate_pick_except(MAX_KEYS, skip, st[G_KLAST + at .. G_KLAST + at + lim], st[G_KREST + at .. G_KREST + at + lim], now_ms / 1000);
 }
 
 /// Every key of provider p is free again: a rest was earned on the model a pane ran, and the next model of the
@@ -704,28 +729,45 @@ pub fn key_rest(st: []u64, p: u32, k: u32, until_s: u64) -> void {
     if (until_s > st[ix]) { st[ix] = until_s; }
 }
 
-/// The key number + 1 pane i holds for provider p (0 = none): one nibble per provider.
+/// The key number + 1 pane i holds for provider p (0 = none): one byte per provider in PK_KEYS (0..7) and PK_KEYS2 (8..15).
 pub fn pane_key_get(st: []const u64, i: usize, p: u32) -> u32 {
-    return @as(u32, @intCast(st[G_PANEK + i * PK + PK_KEYS] / pow16(p) % 16));
+    var kw : usize = PK_KEYS;
+    if (p >= 8) { kw = PK_KEYS2; }
+    return @as(u32, @intCast(st[G_PANEK + i * PK + kw] / pl_pow256(p % 8) % 256));
 }
 
 pub fn pane_key_set(st: []u64, i: usize, p: u32, v: u32) -> void {
-    const at : usize = G_PANEK + i * PK + PK_KEYS;
-    const m : u64 = pow16(p);
+    var kw : usize = PK_KEYS;
+    if (p >= 8) { kw = PK_KEYS2; }
+    const at : usize = G_PANEK + i * PK + kw;
+    const m : u64 = pl_pow256(p % 8);
     st[at] = st[at] - @as(u64, pane_key_get(st, i, p)) * m + @as(u64, v) * m;
 }
 
 /// The agent cell pane i was last planned for (keys.t27 AG_*); Claude Code when none was.
 pub fn pane_agent_get(st: []const u64, i: usize) -> u32 {
-    const v : u32 = @as(u32, @intCast(st[G_AGENTS] / pow16(@as(u32, @intCast(i))) % 16));
+    var v : u32 = 0;
+    if (i < 16) {
+        v = @as(u32, @intCast(st[G_AGENTS] / pow16(@as(u32, @intCast(i))) % 16));
+    } else if (i < 32) {
+        v = @as(u32, @intCast(st[G_AGENTS2] / pow16(@as(u32, @intCast(i - 16))) % 16));
+    }
     if (v == 0) { return 0; }
     return v - 1;
 }
 
 pub fn pane_agent_set(st: []u64, i: usize, a: u32) -> void {
-    const m : u64 = pow16(@as(u32, @intCast(i)));
-    const old : u64 = st[G_AGENTS] / m % 16;
-    st[G_AGENTS] = st[G_AGENTS] - old * m + @as(u64, a + 1) * m;
+    if (i < 16) {
+        const m : u64 = pow16(@as(u32, @intCast(i)));
+        const old : u64 = st[G_AGENTS] / m % 16;
+        st[G_AGENTS] = st[G_AGENTS] - old * m + @as(u64, a + 1) * m;
+        return;
+    }
+    if (i < 32) {
+        const m2 : u64 = pow16(@as(u32, @intCast(i - 16)));
+        const old2 : u64 = st[G_AGENTS2] / m2 % 16;
+        st[G_AGENTS2] = st[G_AGENTS2] - old2 * m2 + @as(u64, a + 1) * m2;
+    }
 }
 
 /// The key number + 1 a LIST shows for pane i (0 = none): for the claude cell the key of its profile's provider,
@@ -773,10 +815,12 @@ pub fn list_shown(st: []const u64, i: usize, a: u32, shown: u32, now_ms: u64) ->
     return shown_with_light(shown, pane_light(st, i, a, now_ms));
 }
 
-/// The flags byte of a LIST entry with the pane's key number + 1 in its high nibble (0 to 8). Bits 0 to 2 are
-/// list_flags as before, so a client that reads only those is not disturbed.
+/// The flags byte of a LIST entry with the pane's key number + 1 clamped to 15 in its high nibble. Bits 0 to 2
+/// are list_flags as before and bit 3 stays 0, so a client that reads only those is not disturbed.
 pub fn list_flags_key(live: bool, w: u32, key1: u32) -> u32 {
-    return list_flags(live, w) + 16 * key1;
+    var k : u32 = key1;
+    if (k > 15) { k = 15; }
+    return list_flags(live, w) + 16 * k;
 }
 
 /// Choose the keys of pane i about to launch (agent a, `now_ms`): fills the pane's key numbers and profile
@@ -787,6 +831,7 @@ pub fn list_flags_key(live: bool, w: u32, key1: u32) -> u32 {
 pub fn plan_pane_keys(st: []u64, i: usize, a: u32, now_ms: u64) -> void {
     const pk : usize = G_PANEK + i * PK;
     st[pk + PK_KEYS] = 0;
+    st[pk + PK_KEYS2] = 0;
     st[pk + PK_STOP] = 0;
     if (a < AGENT_COUNT) { pane_agent_set(st, i, a); }
     if (profile_agent(a)) {
@@ -1300,7 +1345,7 @@ test a_pane_command_keeps_its_model {
     // no model: the line is the one before v2
     const b : usize = pane_command(0, R_RESUME, "abc-1", "", "/h", out[0..200]);
     assert b == 21 + 12 + 2 + 18;
-    assert O_MODEL + 16 * MODEL_CAP <= O_RING;
+    assert O_MODEL + @as(usize, MAX_PANES) * MODEL_CAP <= O_RING;
     assert O_BIN + 256 <= O_MODEL;
 }
 
@@ -1451,46 +1496,55 @@ test the_server_tables_and_the_arena_line_up_for_eight_keys_a_provider {
     assert KEY_SLOTS == @as(usize, PROVIDER_COUNT) * @as(usize, MAX_KEYS);
     assert G_KLAST + KEY_SLOTS <= G_KREST;
     assert G_KREST + KEY_SLOTS <= G_PANEK;
-    assert G_PANEK + 16 * PK <= ST_SIZE;
+    assert G_PANEK + @as(usize, MAX_PANES) * PK <= ST_SIZE;
     assert G_START < G_CFD;
     assert G_START > G_BINLEN;
     assert G_KLOAD > G_START;
     assert G_KLOAD < G_CFD;
     assert G_MSTEP > G_KLOAD;
-    assert G_MSTEP < G_CFD;
+    assert G_MSTEP2 == G_MSTEP + 1;
+    assert G_AGENTS == G_MSTEP2 + 1;
+    assert G_AGENTS2 == G_AGENTS + 1;
+    assert G_AGENTS2 < G_CFD;
+    assert MAX_PANES == 32;
     assert MAX_PANES <= 255;
-    assert 16 * PF <= G_LISTEN;
+    assert @as(usize, MAX_PANES) * PF <= G_LISTEN;
+    assert 31 * PF + PF_PLAN < G_LISTEN;
     assert key_slot(0, 0) == O_KEYS;
-    assert key_slot(4, 2) == O_KEYS + (4 * 8 + 2) * KEY_CAP;
+    assert key_slot(4, 2) == O_KEYS + key_index(P_ZAI, 2) * KEY_CAP;
     assert key_slot(PROVIDER_COUNT - 1, MAX_KEYS - 1) + KEY_CAP <= O_CARRY;
-    assert O_CARRY + 16 * CARRY_SLOT <= O_SCAN;
-    assert O_SCAN + SCAN_CAP <= MEM_SIZE;
+    assert O_CARRY + @as(usize, MAX_PANES) * CARRY_SLOT <= O_SCAN;
+    assert O_SCAN + SCAN_CAP <= O_RTRD;
+    assert O_RTRD + RT_CONNS * RT_CAP <= MEM_SIZE;
     assert CARRY_SLOT == CARRY_CAP + 4;
     assert SCAN_CAP >= CARRY_CAP + 4096 + 2;
-    assert MAX_KEYS <= 8;
+    assert MAX_KEYS == 64;
 }
 
 /// True when the router block (listen fd, faults, backoff, a spare word, then n connection fds and n read
-/// lengths) starts at or above the end of the 16-pane table and ends at or below the table size.
+/// lengths) starts at or above the end of the MAX_PANES table and ends at or below the table size.
 fn router_block_clear(panek: usize, rtl: usize, rcfd: usize, rclen: usize, n: usize, size: usize) -> bool {
-    return panek + 16 * PK <= rtl and rtl + 4 <= rcfd and rcfd + n <= rclen and rclen + n <= size;
+    return panek + @as(usize, MAX_PANES) * PK <= rtl and rtl + 4 <= rcfd and rcfd + n <= rclen and rclen + n <= size;
 }
 
 test the_router_block_sits_above_the_pane_table_and_inside_the_server_table {
-    assert G_PANEK + 16 * PK <= G_RTL;
+    assert G_PANEK + @as(usize, MAX_PANES) * PK <= G_RTL;
     assert G_RFAULTS == G_RTL + 1 and G_RBACKOFF == G_RTL + 2;
     assert G_RCFD == G_RTL + 4 and G_RCLEN == G_RCFD + RT_CONNS;
     assert G_RCLEN + RT_CONNS <= ST_SIZE;
     assert router_block_clear(G_PANEK, G_RTL, G_RCFD, G_RCLEN, RT_CONNS, ST_SIZE);
-    // the last word of the last pane lies below the listen fd word
-    assert G_PANEK + 15 * PK + PK_WAIT < G_RTL;
+    // the last word of pane 31 lies below the listen fd word
+    assert G_PANEK + 31 * PK + PK_WAIT < G_RTL;
+    assert G_PANEK + 31 * PK + PK_KEYS2 < G_RTL;
 }
 
 test negative_control_the_old_router_words_fall_inside_the_pane_table {
     // the layout before the move: G_RTL 512, G_RCFD 516, G_RCLEN 524, ST_SIZE 544
     assert router_block_clear(G_PANEK, 512, 516, 524, RT_CONNS, 544) == false;
-    // there pane 11's failover counter was the listen fd word
-    assert G_PANEK + 11 * PK + PK_DONE == 512;
+    // when G_PANEK was 432 and PK was 7, pane 11's failover counter was the listen fd word
+    assert 432 + 11 * 7 + PK_DONE == 512;
+    assert router_block_clear(G_PANEK, G_PANEK + 11 * PK + PK_DONE, G_RCFD, G_RCLEN, RT_CONNS, ST_SIZE) == false;
+    assert router_block_clear(G_PANEK, G_PANEK + 31 * PK + PK_KEYS2, G_RCFD, G_RCLEN, RT_CONNS, ST_SIZE) == false;
     // a block that runs one word past the table end is refused too
     assert router_block_clear(G_PANEK, G_RTL, G_RCFD, G_RCLEN, RT_CONNS, G_RCLEN + RT_CONNS - 1) == false;
 }
@@ -1509,7 +1563,7 @@ test an_empty_table_holds_no_key_and_a_put_fills_one_slot {
     assert keys_stored(st[0..ST_SIZE]) == 18;
     key_put(st[0..ST_SIZE], P_ZAI, 3, false, false);
     assert keys_stored(st[0..ST_SIZE]) == 2;
-    assert st[G_KREST + 4 * 8 + 3] == KEY_NEVER;
+    assert st[G_KREST + key_index(P_ZAI, 3)] == KEY_NEVER;
 }
 
 test sending_the_same_key_again_keeps_its_cooldown_and_a_new_key_starts_fresh {
@@ -1519,17 +1573,17 @@ test sending_the_same_key_again_keeps_its_cooldown_and_a_new_key_starts_fresh {
     key_used(st[0..ST_SIZE], P_ZAI, 0, 777);
     key_rest(st[0..ST_SIZE], P_ZAI, 0, 5000);
     key_put(st[0..ST_SIZE], P_ZAI, 0, true, true);
-    assert st[G_KREST + 32] == 5000;
-    assert st[G_KLAST + 32] == 777;
+    assert st[G_KREST + key_index(P_ZAI, 0)] == 5000;
+    assert st[G_KLAST + key_index(P_ZAI, 0)] == 777;
     key_put(st[0..ST_SIZE], P_ZAI, 0, true, false);
-    assert st[G_KREST + 32] == 0;
-    assert st[G_KLAST + 32] == 0;
+    assert st[G_KREST + key_index(P_ZAI, 0)] == 0;
+    assert st[G_KLAST + key_index(P_ZAI, 0)] == 0;
     // a rest never shortens, and an empty slot never gets one
     key_rest(st[0..ST_SIZE], P_ZAI, 0, 900);
     key_rest(st[0..ST_SIZE], P_ZAI, 0, 400);
-    assert st[G_KREST + 32] == 900;
+    assert st[G_KREST + key_index(P_ZAI, 0)] == 900;
     key_rest(st[0..ST_SIZE], P_ZAI, 1, 900);
-    assert st[G_KREST + 33] == KEY_NEVER;
+    assert st[G_KREST + key_index(P_ZAI, 1)] == KEY_NEVER;
 }
 
 test new_claude_panes_take_the_z_ai_keys_in_rotation {
@@ -1596,7 +1650,7 @@ test an_overloaded_key_swaps_to_the_next_key_rests_and_is_passed_over_by_other_p
     assert pane_key_get(st[0..ST_SIZE], 0, P_ZAI) == 1;
     const act : u32 = plan_failover(st[0..ST_SIZE], 0, FC_OVERLOADED, 1005000, why[0..128], wl[0..2]);
     assert act == FA_RESPAWN_KEY;
-    assert st[G_KREST + 32] == 1005 + 60;
+    assert st[G_KREST + key_index(P_ZAI, 0)] == 1005 + 60;
     assert st[G_PANEK + PK_SKIP] == 1;
     assert st[G_PANEK + PK_DONE] == 1;
     assert t_prof(st[0..ST_SIZE], 0) == PR_ZAI;
@@ -1610,7 +1664,7 @@ test an_overloaded_key_swaps_to_the_next_key_rests_and_is_passed_over_by_other_p
     // and a rate limit rests the key for thirty seconds
     const b : u32 = plan_failover(st[0..ST_SIZE], 1, FC_RATE_LIMITED, 1011000, why[0..128], wl[0..2]);
     assert b == FA_RESPAWN_KEY;
-    assert st[G_KREST + 34] == 1011 + 30;
+    assert st[G_KREST + key_index(P_ZAI, 2)] == 1011 + 30;
 }
 
 test when_every_z_ai_key_is_overloaded_the_pane_takes_the_next_model_then_the_next_profile_then_gives_up {
@@ -1635,7 +1689,7 @@ test when_every_z_ai_key_is_overloaded_the_pane_takes_the_next_model_then_the_ne
     assert t_prof(st[0..ST_SIZE], 0) == PR_ZAI;
     assert pane_mstep_get(st[0..ST_SIZE], 0) == 1;
     assert st[G_PANEK + PK_BAD] == 0;
-    assert st[G_KREST + 32] == 0 and st[G_KREST + 33] == 0 and st[G_KREST + 34] == 0;
+    assert st[G_KREST + key_index(P_ZAI, 0)] == 0 and st[G_KREST + key_index(P_ZAI, 1)] == 0 and st[G_KREST + key_index(P_ZAI, 2)] == 0;
     assert has_bytes(why[0 .. @as(usize, @intCast(wl[0]))], "zai overloaded (529), every key tried, same profile on the next model");
     plan_pane_keys(st[0..ST_SIZE], 0, 0, 1003500);
     assert pane_key_get(st[0..ST_SIZE], 0, P_ZAI) == 1;
@@ -1676,7 +1730,7 @@ test an_empty_balance_swaps_to_the_next_key_and_the_key_rests_ten_minutes {
     plan_pane_keys(st[0..ST_SIZE], 0, 0, 1000000);
     const a : u32 = plan_failover(st[0..ST_SIZE], 0, FC_NO_BALANCE, 1005000, why[0..128], wl[0..2]);
     assert a == FA_RESPAWN_KEY;
-    assert st[G_KREST + 32] == 1005 + 600;
+    assert st[G_KREST + key_index(P_ZAI, 0)] == 1005 + 600;
     assert st[G_PANEK + PK_BAD] == 0;
     assert st[G_PANEK + PK_SKIP] == 1;
     assert t_prof(st[0..ST_SIZE], 0) == PR_ZAI;
@@ -1728,24 +1782,81 @@ test a_new_spawn_starts_with_a_clean_pane_record {
 test the_model_step_of_a_pane_is_its_own_nibble_and_a_reset_pane_starts_on_the_default_model {
     var st : [ST_SIZE]u64 = undefined;
     t_table(st[0..ST_SIZE]);
-    assert st[G_MSTEP] == 0;
+    assert st[G_MSTEP] == 0 and st[G_MSTEP2] == 0;
     pane_mstep_set(st[0..ST_SIZE], 0, 1);
     pane_mstep_set(st[0..ST_SIZE], 15, 1);
+    pane_mstep_set(st[0..ST_SIZE], 16, 2);
+    pane_mstep_set(st[0..ST_SIZE], 31, 3);
     pane_mstep_set(st[0..ST_SIZE], 3, 2);
     assert pane_mstep_get(st[0..ST_SIZE], 0) == 1;
     assert pane_mstep_get(st[0..ST_SIZE], 15) == 1;
+    assert pane_mstep_get(st[0..ST_SIZE], 16) == 2;
+    assert pane_mstep_get(st[0..ST_SIZE], 31) == 3;
     assert pane_mstep_get(st[0..ST_SIZE], 3) == 2;
     assert pane_mstep_get(st[0..ST_SIZE], 7) == 0;
+    assert pane_mstep_get(st[0..ST_SIZE], 23) == 0;
     pane_mstep_set(st[0..ST_SIZE], 3, 0);
     assert pane_mstep_get(st[0..ST_SIZE], 3) == 0;
     assert pane_mstep_get(st[0..ST_SIZE], 0) == 1;
+    assert pane_mstep_get(st[0..ST_SIZE], 16) == 2;
+    assert pane_mstep_get(st[0..ST_SIZE], 31) == 3;
     // a new spawn and a restored pane both start from pane_keys_reset: the default model of the tier
     pane_keys_reset(st[0..ST_SIZE], 0);
+    pane_keys_reset(st[0..ST_SIZE], 16);
     assert pane_mstep_get(st[0..ST_SIZE], 0) == 0;
     assert pane_mstep_get(st[0..ST_SIZE], 15) == 1;
+    assert pane_mstep_get(st[0..ST_SIZE], 16) == 0;
+    assert pane_mstep_get(st[0..ST_SIZE], 31) == 3;
     keys_init(st[0..ST_SIZE]);
     assert pane_mstep_get(st[0..ST_SIZE], 15) == 0;
-    assert st[G_MSTEP] == 0;
+    assert pane_mstep_get(st[0..ST_SIZE], 31) == 0;
+    assert st[G_MSTEP] == 0 and st[G_MSTEP2] == 0;
+}
+
+test panes_sixteen_through_thirty_one_store_steps_agents_and_keys_without_touching_globals_or_router {
+    var st : [ST_SIZE]u64 = undefined;
+    var why : [128]u8 = undefined;
+    var wl : [2]u64 = undefined;
+    t_zai3(st[0..ST_SIZE]);
+    st[G_LISTEN] = 77;
+    st[G_RTL] = 88;
+    // fill pane 31 PF_* and verify G_LISTEN is untouched
+    var f : usize = 0;
+    while (f < PF) {
+        st[31 * PF + f] = 999;
+        f = f + 1;
+    }
+    assert st[G_LISTEN] == 77;
+    // set agents and model steps across panes 0..31
+    pane_agent_set(st[0..ST_SIZE], 15, 3);
+    pane_agent_set(st[0..ST_SIZE], 16, 5);
+    pane_agent_set(st[0..ST_SIZE], 23, 7);
+    pane_agent_set(st[0..ST_SIZE], 31, 3);
+    assert pane_agent_get(st[0..ST_SIZE], 15) == 3;
+    assert pane_agent_get(st[0..ST_SIZE], 16) == 5;
+    assert pane_agent_get(st[0..ST_SIZE], 23) == 7;
+    assert pane_agent_get(st[0..ST_SIZE], 31) == 3;
+    assert pane_agent_get(st[0..ST_SIZE], 17) == 0;
+    // plan_pane_keys and plan_failover on pane 31 keep G_RTL untouched
+    pane_keys_reset(st[0..ST_SIZE], 31);
+    plan_pane_keys(st[0..ST_SIZE], 31, 0, 1000000);
+    assert t_prof(st[0..ST_SIZE], 31) == PR_ZAI;
+    assert pane_agent_get(st[0..ST_SIZE], 31) == 0;
+    assert pane_key_get(st[0..ST_SIZE], 31, P_ZAI) == 1;
+    assert plan_failover(st[0..ST_SIZE], 31, FC_OVERLOADED, 1001000, why[0..128], wl[0..2]) == FA_RESPAWN_KEY;
+    plan_pane_keys(st[0..ST_SIZE], 31, 0, 1001500);
+    assert pane_key_get(st[0..ST_SIZE], 31, P_ZAI) == 2;
+    pane_key_set(st[0..ST_SIZE], 31, P_NVIDIA, 64);
+    assert pane_key_get(st[0..ST_SIZE], 31, P_NVIDIA) == 64;
+    assert st[G_RTL] == 88;
+    // keys_init resets panes 16..31 and clears G_AGENTS2 / G_MSTEP2 without clobbering G_LISTEN or G_RTL
+    keys_init(st[0..ST_SIZE]);
+    assert st[G_MSTEP] == 0 and st[G_MSTEP2] == 0;
+    assert st[G_AGENTS] == 0 and st[G_AGENTS2] == 0;
+    assert st[G_PANEK + 16 * PK + PK_PROF] == PK_UNSET;
+    assert st[G_PANEK + 31 * PK + PK_PROF] == PK_UNSET;
+    assert st[G_PANEK + 31 * PK + PK_KEYS2] == 0;
+    assert st[G_LISTEN] == 77 and st[G_RTL] == 88;
 }
 
 // ---- a restored pane (gHashTag/t27#11284): its record held key 1 and the model glm-5.2, and every key answers
@@ -1762,10 +1873,10 @@ test a_restored_pane_takes_the_key_a_fresh_spawn_would_take_not_the_one_its_reco
     var st : [ST_SIZE]u64 = undefined;
     t_zai3(st[0..ST_SIZE]);
     // key 1 earned a rest, key 3 was used lately: the key used longest ago and not resting is key 2
-    st[G_KREST + 32] = 1000 + 600;
-    st[G_KLAST + 32] = 900000;
-    st[G_KLAST + 33] = 100;
-    st[G_KLAST + 34] = 500000;
+    st[G_KREST + key_index(P_ZAI, 0)] = 1000 + 600;
+    st[G_KLAST + key_index(P_ZAI, 0)] = 900000;
+    st[G_KLAST + key_index(P_ZAI, 1)] = 100;
+    st[G_KLAST + key_index(P_ZAI, 2)] = 500000;
     const fresh : u32 = key_pick(st[0..ST_SIZE], P_ZAI, MAX_KEYS, 1000000);
     assert fresh == 1;
     t_restored(st[0..ST_SIZE], 3);
@@ -1773,7 +1884,7 @@ test a_restored_pane_takes_the_key_a_fresh_spawn_would_take_not_the_one_its_reco
     assert t_prof(st[0..ST_SIZE], 3) == PR_ZAI;
     assert pane_key_get(st[0..ST_SIZE], 3, P_ZAI) == fresh + 1;
     assert pane_key_get(st[0..ST_SIZE], 3, P_ZAI) == 2;
-    assert st[G_KLAST + 33] == 1000000;
+    assert st[G_KLAST + key_index(P_ZAI, 1)] == 1000000;
     // with no key in the table at all a restored pane has none, as a spawned one
     var empty : [ST_SIZE]u64 = undefined;
     t_table(empty[0..ST_SIZE]);
@@ -1859,7 +1970,7 @@ test a_restored_pane_fails_over_on_an_empty_or_rejected_key_like_a_spawned_one {
     // an empty account: the key rests ten minutes and the pane respawns on the next key, the failed one skipped
     var a : u32 = plan_failover(st[0..ST_SIZE], 0, FC_NO_BALANCE, 1020000, why[0..128], wl[0..2]);
     assert a == FA_RESPAWN_KEY;
-    assert st[G_KREST + 32] == 1020 + 600;
+    assert st[G_KREST + key_index(P_ZAI, 0)] == 1020 + 600;
     assert t_prof(st[0..ST_SIZE], 0) == PR_ZAI;
     assert st[G_PANEK + PK_DONE] == 1;
     assert has_bytes(why[0 .. @as(usize, @intCast(wl[0]))], "claude: zai out of balance, same profile with the next key");
@@ -1868,7 +1979,7 @@ test a_restored_pane_fails_over_on_an_empty_or_rejected_key_like_a_spawned_one {
     // a rejected key rests an hour and the pane moves on to the third key
     a = plan_failover(st[0..ST_SIZE], 0, FC_LOGIN_REJECTED, 1030000, why[0..128], wl[0..2]);
     assert a == FA_RESPAWN_KEY;
-    assert st[G_KREST + 33] == 1030 + 3600;
+    assert st[G_KREST + key_index(P_ZAI, 1)] == 1030 + 3600;
     plan_pane_keys(st[0..ST_SIZE], 0, 0, 1031000);
     assert pane_key_get(st[0..ST_SIZE], 0, P_ZAI) == 3;
     // neither resting key is picked by the next pane that starts
@@ -2110,8 +2221,9 @@ test a_list_entry_carries_the_key_number_in_the_high_nibble {
     assert list_flags_key(true, w, 0) == list_flags(true, w);
     assert list_flags_key(true, w, 3) % 16 == list_flags(true, w);
     assert list_flags_key(true, w, 3) / 16 == 3;
-    assert list_flags_key(false, w, MAX_KEYS) / 16 == MAX_KEYS;
+    assert list_flags_key(false, w, MAX_KEYS) / 16 == 15;
     assert list_flags_key(true, hooked_status(w, "Notification"), MAX_KEYS) < 256;
+    assert (list_flags_key(true, hooked_status(w, "Notification"), MAX_KEYS) & 8) == 0;
     // a client that reads bit 0, 1 or 2 only sees the old byte
     assert list_flags_key(true, hooked_status(w, "Notification"), 5) % 2 == 1;
 }
@@ -2723,4 +2835,53 @@ test an_opencode_pane_runs_on_nvidia_keys_in_turn_a_claude_pane_never_and_a_429_
     // a 429 ends the pane's attempts: no other key, no other provider
     assert plan_failover(st[0..ST_SIZE], 0, FC_RATE_LIMITED, 1001000, why[0..128], wl[0..2]) == FA_GIVE_UP;
     assert t_prof(st[0..ST_SIZE], 0) == PR_NVIDIA;
+}
+
+test sixty_four_keys_rotate_and_pack_across_both_pane_words {
+    var st : [ST_SIZE]u64 = undefined;
+    t_table(st[0..ST_SIZE]);
+    var k : u32 = 0;
+    while (k < MAX_KEYS) {
+        t_key(st[0..ST_SIZE], P_NVIDIA, k);
+        k = k + 1;
+    }
+    assert key_count(st[0..ST_SIZE], P_NVIDIA) == 64;
+    var step : u32 = 0;
+    while (step < MAX_KEYS) {
+        const picked : u32 = key_pick(st[0..ST_SIZE], P_NVIDIA, MAX_KEYS, 1000000 + @as(u64, step) * 100);
+        assert picked == step;
+        key_used(st[0..ST_SIZE], P_NVIDIA, picked, 1000000 + @as(u64, step) * 100);
+        step = step + 1;
+    }
+    assert key_pick_free(st[0..ST_SIZE], P_NVIDIA, 32, 2000000) == 0;
+    // k = 33 (#34) on NVIDIA and k = 10 (#11) on ZAI
+    t_table(st[0..ST_SIZE]);
+    t_key(st[0..ST_SIZE], P_NVIDIA, 33);
+    t_key(st[0..ST_SIZE], P_ZAI, 10);
+    plan_pane_keys(st[0..ST_SIZE], 0, 3, 3000000);
+    assert pane_key_get(st[0..ST_SIZE], 0, P_NVIDIA) == 34;
+    assert pane_key_shown(st[0..ST_SIZE], 0, 3) == 34;
+    plan_pane_keys(st[0..ST_SIZE], 1, 0, 3000100);
+    assert pane_key_get(st[0..ST_SIZE], 1, P_ZAI) == 11;
+    assert pane_key_shown(st[0..ST_SIZE], 1, 0) == 11;
+    // pane_key_set and pane_key_get at kn = 34 and kn = 64 across P_ZAI (4), P_NVIDIA (9), P_DEEPSEEK (10)
+    pane_keys_reset(st[0..ST_SIZE], 5);
+    pane_key_set(st[0..ST_SIZE], 5, P_ZAI, 34);
+    pane_key_set(st[0..ST_SIZE], 5, P_NVIDIA, 64);
+    pane_key_set(st[0..ST_SIZE], 5, P_DEEPSEEK, 34);
+    assert pane_key_get(st[0..ST_SIZE], 5, P_ZAI) == 34;
+    assert pane_key_get(st[0..ST_SIZE], 5, P_NVIDIA) == 64;
+    assert pane_key_get(st[0..ST_SIZE], 5, P_DEEPSEEK) == 34;
+    pane_key_set(st[0..ST_SIZE], 5, P_ZAI, 64);
+    pane_key_set(st[0..ST_SIZE], 5, P_NVIDIA, 34);
+    pane_key_set(st[0..ST_SIZE], 5, P_DEEPSEEK, 64);
+    assert pane_key_get(st[0..ST_SIZE], 5, P_ZAI) == 64;
+    assert pane_key_get(st[0..ST_SIZE], 5, P_NVIDIA) == 34;
+    assert pane_key_get(st[0..ST_SIZE], 5, P_DEEPSEEK) == 64;
+    assert pane_key_get(st[0..ST_SIZE], 5, P_OPENAI) == 0;
+    pane_keys_reset(st[0..ST_SIZE], 5);
+    assert pane_key_get(st[0..ST_SIZE], 5, P_ZAI) == 0;
+    assert pane_key_get(st[0..ST_SIZE], 5, P_NVIDIA) == 0;
+    assert pane_key_get(st[0..ST_SIZE], 5, P_DEEPSEEK) == 0;
+    assert st[G_PANEK + 5 * PK + PK_KEYS2] == 0;
 }

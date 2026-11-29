@@ -1,0 +1,71 @@
+{
+  "issue": "Trinity-S-AI-DNA/t27#11560",
+  "guidance": "Trinity-S-AI-DNA/t27#14166#issuecomment-7220965413",
+  "base_commit": "f1d68fb4a",
+  "upstream_master": "1df5fbebf7a3d2f02d6a51e07854b78af902ae39",
+  "workspace": "<worktree>",
+  "toolchain": {
+    "t27c": "0.5.2+08d9eb260",
+    "t27c_path": "~/.t27os/bin/t27c",
+    "zig": "0.16.0"
+  },
+  "checks": {
+    "t27c_check": {
+      "passed": 12,
+      "total": 12,
+      "failed": 0,
+      "status": "pass"
+    },
+    "t27b_test": {
+      "suites_passed": 14,
+      "suites_total": 14,
+      "assertions_passed": 507,
+      "assertions_failed": 0,
+      "invariants_held": 6,
+      "invariants_broken": 0,
+      "status": "pass"
+    },
+    "own_language": {
+      "foreign_files_added": 0,
+      "foreign_lines_added": 0,
+      "status": "pass"
+    },
+    "gitleaks": {
+      "leaks": 0,
+      "status": "pass"
+    },
+    "patch_apply_check": {
+      "base": "main (f1d68fb4a)",
+      "01_apply_check": "pass",
+      "02_apply_check": "pass",
+      "byte_identical_specs_and_rules": true
+    }
+  },
+  "patches": {
+    "01-protected-keys-owner-delta.patch": {
+      "path": "patches/01-protected-keys-owner-delta.patch",
+      "sha256": "bbf2f062dec46a879270fbc05a5b4d4629692aaa1bc1b9bd969c89375d3518c8",
+      "scope": [
+        "specs/t27os/keys.t27",
+        "specs/t27os/keys_host.t27"
+      ]
+    },
+    "02-host-and-ui-10specs-plus-rules.patch": {
+      "path": "patches/02-host-and-ui-10specs-plus-rules.patch",
+      "sha256": "79d6d7787ffa1e036312ccf675831ec42a83eefda861dd0b408857cd4ff52aa9",
+      "scope": [
+        "RULES.md",
+        "specs/t27os/github_avatar.t27",
+        "specs/t27os/glass_window.t27",
+        "specs/t27os/keys_fleet.t27",
+        "specs/t27os/keysync_host.t27",
+        "specs/t27os/ladder_serve.t27",
+        "specs/t27os/profile_host.t27",
+        "specs/t27os/pty_client.t27",
+        "specs/t27os/pty_logic.t27",
+        "specs/t27os/pty_server.t27",
+        "specs/t27os/rotation_status.t27"
+      ]
+    }
+  }
+}

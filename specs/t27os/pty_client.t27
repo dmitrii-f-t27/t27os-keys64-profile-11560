@@ -5,6 +5,10 @@
 // phi^2 + 1/phi^2 = 3 | TRINITY
 
 use t27os::editors::editor_spawn_payload;
+use t27os::keys::SETKEY_EXT;
+use t27os::keys::setkey_byte;
+use t27os::keys::setkey_uses_ext;
+use t27os::keys::setkey_ext_pack;
 use t27os::pty_proto::OP_IDENTITIES;
 use t27os::pty_proto::OP_TASK_PANE;
 use t27os::pty_proto::OP_TASK_IO;
@@ -36,7 +40,7 @@ use t27os::pty_sys::sys_connect;
 
 pub const PTY_CLIENT_PANE_FULL_MSG : str = "spawned pane 0";
 
-pub struct PtyClient { pane_table_full: bool, msg: str };
+pub struct PtyClient { pane_table_full: bool, msg: str }
 
 pub fn pty_client_pane_table_full(c: PtyClient) -> bool {
     return c.pane_table_full;
@@ -44,6 +48,43 @@ pub fn pty_client_pane_table_full(c: PtyClient) -> bool {
 
 test "pty client pane table full message" {
     assert(PTY_CLIENT_PANE_FULL_MSG == "spawned pane 0");
+}
+
+pub const AF_UNIX : i32 = 1;
+pub const SOCK_STREAM : i32 = 1;
+pub const SOCKADDR_LEN : u32 = 106;
+
+/// Build a Darwin struct sockaddr_un (106 bytes: [len 106][AF_UNIX 1][sun_path 104 bytes, NUL-terminated]).
+pub fn sockaddr_un(out: []u8, path: []const u8) -> usize {
+    var z : usize = 0;
+    while (z < 106) {
+        out[z] = 0;
+        z = z + 1;
+    }
+    out[0] = 106;
+    out[1] = 1;
+    var i : usize = 0;
+    while (i < path.len and i < 103) {
+        out[2 + i] = path[i];
+        i = i + 1;
+    }
+    return 106;
+}
+
+/// Connect to <home>/.t27os/pty.sock; returns the socket fd, or -1 when absent or unreachable.
+pub fn client_connect(home: []const u8) -> i32 {
+    var p : [128]u8 = undefined;
+    const pn : usize = socket_path(p[0..128], home);
+    if (pn == 0) { return -1; }
+    var addr : [106]u8 = undefined;
+    sockaddr_un(addr[0..106], p[0..pn]);
+    const fd : i32 = sys_socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) { return -1; }
+    if (sys_connect(fd, addr[0..106], SOCKADDR_LEN) < 0) {
+        sys_close(fd);
+        return -1;
+    }
+    return fd;
 }
 
 /// Read until one whole frame sits at the front of out; its length, 0 on a closed or bad connection.
@@ -168,6 +209,18 @@ pub fn client_keys(fd: i32, pane: u32, keys: []const u8, out: []u8) -> usize {
 /// SETKEY: hand the server provider p's key (empty = forget it); it lives in the server's memory only.
 pub fn client_set_key(fd: i32, provider: u32, key: []const u8, out: []u8) -> usize {
     return client_call(fd, OP_SETKEY, @as(u8, @intCast(provider)), key, out);
+}
+
+/// SETKEY for slot k (0-based) of provider: uses the packed pane byte while p < 15 and k < 16,
+/// else SETKEY_EXT (255) with a 2-byte [p, k] prefix before the key bytes.
+pub fn client_set_key_n(fd: i32, provider: u32, k: u32, key: []const u8, out: []u8) -> usize {
+    if (setkey_uses_ext(provider, k) == false) {
+        return client_set_key(fd, setkey_byte(provider, k), key, out);
+    }
+    var ext : [512]u8 = undefined;
+    const n : usize = setkey_ext_pack(provider, k, key, ext[0..512]);
+    if (n == 0) { return 0; }
+    return client_call(fd, OP_SETKEY, SETKEY_EXT, ext[0..n], out);
 }
 
 /// READ from `cursor`: the reply payload is the new cursor (8 bytes) then the output bytes.
